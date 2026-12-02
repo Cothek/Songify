@@ -61,7 +61,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _monitoringEnabled;
     [ObservableProperty] private int _pollIntervalMinutes;
     [ObservableProperty] private bool _allowVideoFallback;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(FormatHint))] private bool _recordFromSpotify;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(FormatHint), nameof(SpotifyMissingNote))] private bool _recordFromSpotify;
     [ObservableProperty] private bool _spotifyOnlyWhenIdle;
     [ObservableProperty] private int _spotifyIdleMinutes;
     [ObservableProperty] private AppTheme _theme;
@@ -87,11 +87,16 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Shown under the bitrate and read by screen readers as the Format box's help text.</summary>
     public string FormatHint =>
         SelectedFormat == AudioFormat.Original
-            ? "Keeps YouTube's audio exactly as downloaded (usually Opus, about 130–160 kbps), so there's no bitrate to pick: no quality loss and the smallest files. Some car stereos and iTunes can't play .opus files."
-              + (RecordFromSpotify ? $" Spotify recordings are saved as Ogg Vorbis {AudioEncoder.SpotifyFreeKbps} kbps, Spotify Free's own quality." : "")
+            ? (RecordFromSpotify ? $"Spotify recordings are saved as Ogg Vorbis {AudioEncoder.SpotifyFreeKbps} kbps, Spotify Free's own quality. " : "")
+              + "Songs from YouTube keep its audio exactly as downloaded (usually Opus, about 130–160 kbps): no quality loss and the smallest files. Some car stereos and iTunes can't play .opus files."
         : SelectedFormat.IsLossless()
-            ? "Lossless has no bitrate to pick. Files are 5–10 times larger and can't sound better than YouTube's audio."
-            : "YouTube audio is about 130–160 kbps, so above 256 kbps mostly adds file size. Converting always loses a little quality; Original doesn't.";
+            ? "Lossless has no bitrate to pick. Files are 5–10 times larger and can't sound better than the source (about 160 kbps from Spotify Free or YouTube)."
+            : "Spotify Free and YouTube audio are about 130–160 kbps, so above 256 kbps mostly adds file size. Converting always loses a little quality; Original doesn't for songs from YouTube.";
+
+    /// <summary>Shown under the Spotify option when it's on but the Spotify app isn't installed.</summary>
+    public string? SpotifyMissingNote => RecordFromSpotify && _service.SpotifyMissing
+        ? "The Spotify app isn't installed, so songs come from YouTube Music. Install it from the Microsoft Store or spotify.com and sign in."
+        : null;
     public bool HasNoPlaylists => Playlists.Count == 0;
     public bool HasNoTracks => Tracks.Count == 0;
 

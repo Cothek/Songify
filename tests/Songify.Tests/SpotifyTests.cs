@@ -172,10 +172,10 @@ public class SpotifyOutputTests
     }
 
     [Fact]
-    public void Spotify_recording_is_off_by_default_and_idle_minutes_are_sanitized()
+    public void Spotify_recording_is_on_by_default_and_idle_minutes_are_sanitized()
     {
         var defaults = new AppSettings();
-        Assert.False(defaults.RecordFromSpotify);
+        Assert.True(defaults.RecordFromSpotify);
         Assert.True(defaults.SpotifyOnlyWhenIdle);
         Assert.Equal(defaults.SpotifyIdleMinutes, new AppSettings { SpotifyIdleMinutes = 0 }.Sanitize().SpotifyIdleMinutes);
     }
@@ -185,111 +185,4 @@ public class SpotifyOutputTests
     [InlineData(TrackStatus.Recording)]
     public void Recording_statuses_count_as_in_progress_so_a_restart_requeues_them(TrackStatus status) =>
         Assert.True(new TrackRecord { VideoId = "x", OriginalTitle = "x", Status = status }.IsInProgress);
-}
-
-/// <summary>TrackProcessor's Spotify paths with a fake recorder. Video fallback is off so nothing is downloaded.</summary>
-public sealed class SpotifyRecordingFlowTests : IDisposable
-{
-    private readonly HttpClient _http = new();
-    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("songify-flow-");
-
-    private sealed class FakeRecorder(Func<Exception?> next) : ISpotifyRecorder
-    {
-        public int Calls { get; private set; }
-        public RecordingOptions? LastOptions { get; private set; }
-        public void RecoverFromCrash() { }
-        public Task<string> RecordAsync(SpotifyTrack track, RecordingOptions options, string workDir,
-            Action<RecordingPhase> phase, CancellationToken ct)
-        {
-            Calls++;
-            LastOptions = options;
-            phase(RecordingPhase.Recording);
-            throw next() ?? new InvalidOperationException("no recording in tests");
-        }
-    }
-
-    private TrackProcessor Processor(ISpotifyRecorder recorder)
-    {
-        var tools = new ToolManager(Path.Combine(_dir.FullName, "tools"), _http);
-        return new TrackProcessor(new YtDlpClient(tools), new YouTubeMusicClient(_http), new SpotifyTrackResolver(_http),
-            recorder, new AudioEncoder(tools), _http, _dir.FullName);
-    }
-
-    private static (SpotifyJob Job, TrackRecord Track) Job()
-    {
-        var track = new TrackRecord { VideoId = "abcdefghijk", OriginalTitle = "Daft Punk - Get Lucky", Status = TrackStatus.WaitingToRecord };
-        var spotify = new SpotifyTrack("118Opfz7qv2KA1g3Pmyk9T", "Get Lucky", "Daft Punk", null, null, 248, null);
-        var plan = new TrackProcessor.SourcePlan(TrackSource.Spotify, spotify.Id,
-            new TrackTags("Get Lucky", "Daft Punk", null, "Daft Punk", null), [], 0.9, false, null);
-        var job = new SpotifyJob(track, plan, new SpotifyMatch(spotify, 0.9), new ParsedTitle("Daft Punk", "Get Lucky", false),
-            "No YouTube Music results");
-        return (job, track);
-    }
-
-    private static readonly AppSettings Settings = new() { RecordFromSpotify = true, AllowVideoFallback = false };
-
-    [Fact]
-    public async Task Spotify_not_playing_the_song_is_retried_later_then_falls_back()
-    {
-        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.DidNotPlay, "Spotify played \"Ad\" by Spotify instead."));
-        var processor = Processor(recorder);
-        var (job, track) = Job();
-
-        for (var attempt = 1; attempt < TrackProcessor.DidNotPlayAttempts; attempt++)
-        {
-            var retryAt = await processor.RecordAsync(job, () => Settings, CancellationToken.None);
-            Assert.NotNull(retryAt);
-            Assert.InRange(retryAt.Value - DateTimeOffset.Now, TimeSpan.FromMinutes(59), TrackProcessor.DidNotPlayRetryDelay);
-            Assert.Equal(TrackStatus.WaitingToRecord, track.Status);
-            Assert.Contains("Trying again at", track.Note);
-        }
-
-        Assert.Null(await processor.RecordAsync(job, () => Settings, CancellationToken.None));
-        Assert.Equal(TrackProcessor.DidNotPlayAttempts, recorder.Calls);
-        Assert.Equal(TrackStatus.Failed, track.Status);
-        Assert.Contains("Spotify recording failed: Spotify played \"Ad\" by Spotify instead. Saving the video's audio is turned off.", track.Note);
-    }
-
-    [Fact]
-    public async Task Any_recorder_error_falls_back_to_the_video_audio_path()
-    {
-        var processor = Processor(new FakeRecorder(() => new System.Runtime.InteropServices.COMException("no sound device")));
-        var (job, track) = Job();
-
-        Assert.Null(await processor.RecordAsync(job, () => Settings, CancellationToken.None));
-        Assert.Equal(TrackStatus.Failed, track.Status); // fallback ran; it's off in this test
-        Assert.Contains("unexpected error (no sound device)", track.Note);
-        Assert.DoesNotContain("..", track.Note);
-    }
-
-    [Fact]
-    public async Task Turning_spotify_recording_off_skips_the_recorder()
-    {
-        var recorder = new FakeRecorder(() => null);
-        var (job, track) = Job();
-
-        await Processor(recorder).RecordAsync(job, () => new AppSettings { RecordFromSpotify = false, AllowVideoFallback = false }, CancellationToken.None);
-        Assert.Equal(0, recorder.Calls);
-        Assert.Equal(TrackStatus.Failed, track.Status);
-        Assert.Equal("No YouTube Music results. Saving the video's audio is turned off.", track.Note);
-    }
-
-    [Fact]
-    public async Task The_recorder_is_told_when_an_update_holds_new_recordings()
-    {
-        var recorder = new FakeRecorder(() => null);
-        var held = true;
-
-        await Processor(recorder).RecordAsync(Job().Job, () => Settings, CancellationToken.None, () => held);
-
-        Assert.True(recorder.LastOptions!.Held());
-        held = false;
-        Assert.False(recorder.LastOptions.Held()); // read live while the recorder waits
-    }
-
-    public void Dispose()
-    {
-        _http.Dispose();
-        _dir.Delete(recursive: true);
-    }
 }

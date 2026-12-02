@@ -19,14 +19,15 @@ public sealed class AppSettings
     public bool MonitoringEnabled { get; set; } = true;
     public int PollIntervalMinutes { get; set; } = 10;
 
-    /// <summary>Use the YouTube video's own audio when no YouTube Music album track matches.</summary>
+    /// <summary>Use the YouTube video's own audio when neither Spotify nor YouTube Music has the song.</summary>
     public bool AllowVideoFallback { get; set; } = true;
 
     /// <summary>
-    /// Before falling back to the video's audio, record the song from the Spotify desktop app.
-    /// Off by default: it plays songs in real time, mutes the PC while recording, and breaks Spotify's terms.
+    /// Record songs from the Spotify desktop app first; songs Spotify doesn't have come from YouTube Music.
+    /// It plays songs in real time, mutes the PC while recording, and breaks Spotify's terms.
+    /// Turning the default on doesn't change saved settings: earlier versions saved "off" as the default.
     /// </summary>
-    public bool RecordFromSpotify { get; set; }
+    public bool RecordFromSpotify { get; set; } = true;
 
     /// <summary>Record only when nobody has used the PC for <see cref="SpotifyIdleMinutes"/> and no other app is playing sound.</summary>
     public bool SpotifyOnlyWhenIdle { get; set; } = true;

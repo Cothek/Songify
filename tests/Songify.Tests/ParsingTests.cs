@@ -8,7 +8,7 @@ namespace Songify.Tests;
 
 public class ParsingTests
 {
-    private static JsonObject Run(string text, string? pageType = null, string? videoId = null, string? videoType = null)
+    internal static JsonObject Run(string text, string? pageType = null, string? videoId = null, string? videoType = null)
     {
         var run = new JsonObject { ["text"] = text };
         if (pageType is not null)
@@ -26,7 +26,7 @@ public class ParsingTests
         return run;
     }
 
-    private static JsonObject Item(string videoId, string videoType, string title, params JsonObject[] details) => new()
+    internal static JsonObject Item(string videoId, string videoType, string title, params JsonObject[] details) => new()
     {
         ["musicResponsiveListItemRenderer"] = new JsonObject
         {

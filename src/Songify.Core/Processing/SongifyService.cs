@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Threading.Channels;
 using Songify.Core.Audio;
@@ -34,6 +35,10 @@ public sealed class SongifyService : IAsyncDisposable
     private readonly HashSet<string> _enqueued = [];
     private readonly Channel<TrackRecord> _queue = Channel.CreateUnbounded<TrackRecord>();
     private readonly Channel<SpotifyJob> _recordings = Channel.CreateUnbounded<SpotifyJob>(); // one recorder
+    /// <summary>Songs handed back by the recorder to come from YouTube, by video ID (not kept across restarts).</summary>
+    private readonly ConcurrentDictionary<string, RecordOutcome> _fromYouTube = new();
+    /// <summary>Set when Spotify played something else (likely Free's daily limit): no recording starts before it.</summary>
+    private DateTimeOffset _recordingsPausedUntil; // recorder loop only
     private readonly SemaphoreSlim _pollSignal = new(0);
     private readonly CancellationTokenSource _cts = new();
     private readonly Timer _saveTimer;
@@ -53,6 +58,9 @@ public sealed class SongifyService : IAsyncDisposable
     private volatile TaskCompletionSource? _hold;
     private volatile bool _toolsReady; // set by StartAsync on a background thread, read from the UI
     public bool ToolsReady { get => _toolsReady; private set => _toolsReady = value; }
+
+    /// <summary>The Spotify app isn't installed, so recording from it can't work.</summary>
+    public bool SpotifyMissing => _processor.SpotifyMissing;
 
     /// <param name="spotifyRecorder">Null where Spotify recording isn't available; the setting then has no effect.</param>
     public SongifyService(AppPaths paths, ISpotifyRecorder? spotifyRecorder = null)
@@ -327,7 +335,8 @@ public sealed class SongifyService : IAsyncDisposable
                 await WaitWhileHeldAsync(ct);
                 lock (_gate) _enqueued.Remove(track.VideoId);
                 if (!track.TryClaim()) continue; // already handled or no longer queued
-                var job = await RunAsync(track, () => _processor.ProcessAsync(track, _settings, ct), ct);
+                _fromYouTube.TryRemove(track.VideoId, out var afterRecording);
+                var job = await RunAsync(track, () => _processor.ProcessAsync(track, _settings, ct, afterRecording), ct);
                 if (job is not null) _recordings.Writer.TryWrite(job);
             }
         }
@@ -342,11 +351,46 @@ public sealed class SongifyService : IAsyncDisposable
             await foreach (var job in _recordings.Reader.ReadAllAsync(ct))
             {
                 await WaitWhileHeldAsync(ct);
-                var retryAt = await RunAsync(job.Track, () => _processor.RecordAsync(job, () => _settings, ct, () => IsHeld), ct);
-                if (retryAt is { } at) _ = RequeueAtAsync(job, at, ct);
+                await WaitWhileRecordingsPausedAsync(job.Track, ct);
+                var outcome = await RunAsync(job.Track, () => _processor.RecordAsync(job, () => _settings, ct, () => IsHeld), ct);
+                if (outcome?.RetryAt is { } at)
+                {
+                    // Spotify Free's daily limit stops every song, not just this one: wait it out before trying others.
+                    if (outcome.PauseRecordings) _recordingsPausedUntil = at;
+                    _ = RequeueAtAsync(job, at, ct);
+                }
+                else if (outcome is { FromYouTube: true })
+                {
+                    // Downloads run on the workers, in parallel, without holding up the next recording.
+                    _fromYouTube[job.Track.VideoId] = outcome;
+                    job.Track.Note = null; // "Records once this PC has been idle…" no longer applies
+                    job.Track.Status = TrackStatus.Queued;
+                    Enqueue(job.Track);
+                }
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    /// <summary>Waits out <see cref="_recordingsPausedUntil"/>, or until recording is turned off (the job then goes to YouTube).</summary>
+    private async Task WaitWhileRecordingsPausedAsync(TrackRecord track, CancellationToken ct)
+    {
+        var until = _recordingsPausedUntil;
+        if (until <= DateTimeOffset.Now || !_settings.RecordFromSpotify) return;
+        track.Note = $"Spotify didn't play the last song. Recording resumes at {until:t}.";
+        try
+        {
+            while (DateTimeOffset.Now < until && _settings.RecordFromSpotify)
+            {
+                var left = until - DateTimeOffset.Now;
+                if (left <= TimeSpan.Zero) break;
+                await Task.Delay(left < TimeSpan.FromSeconds(15) ? left : TimeSpan.FromSeconds(15), ct);
+            }
+        }
+        finally
+        {
+            track.Note = null; // also on exit, so the library doesn't keep a stale time
+        }
     }
 
     /// <summary>Puts a job back in the recording queue later; on exit the track restarts from Queued next launch.</summary>
