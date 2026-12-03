@@ -8,7 +8,8 @@ namespace Songify.Core.YouTube;
 
 public sealed record VideoEntry(string Id, string Title, string? Channel, int? DurationSeconds);
 
-public sealed record PlaylistInfo(string Title, IReadOnlyList<VideoEntry> Entries);
+/// <param name="Title">The playlist's name (a single video's title for a video link); null if YouTube gave none.</param>
+public sealed record PlaylistInfo(string? Title, IReadOnlyList<VideoEntry> Entries);
 
 /// <summary>
 /// A downloaded audio file with yt-dlp's codec name (e.g. "opus", "mp4a.40.2") and average bitrate.
@@ -51,7 +52,7 @@ public sealed class YtDlpClient(ToolManager tools)
 
     public static PlaylistInfo ParsePlaylist(JsonNode root)
     {
-        var title = (string?)root["title"] ?? "Untitled";
+        var title = (string?)root["title"];
         if ((string?)root["_type"] != "playlist")
         {
             var single = ToEntry(root);

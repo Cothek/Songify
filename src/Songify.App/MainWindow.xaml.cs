@@ -14,8 +14,10 @@ public partial class MainWindow : FluentWindow
         DataContext = viewModel;
         viewModel.EditRequested += editor => new EditSongWindow(editor) { Owner = this }.ShowDialog();
         viewModel.LevelVolumeRequested += ShowLevelVolume;
+        viewModel.SettingsRequested += () => new SettingsWindow(viewModel) { Owner = this }.ShowDialog();
         Closing += StopLevellingFirst;
         viewModel.Update.PropertyChanged += OnUpdateChanged;
+        viewModel.Playlists.CollectionChanged += OnPlaylistsChanged;
         Loaded += (_, _) =>
         {
             if (ViewModel.Update.IsVisible) AnnounceUpdate(); // e.g. "didn't start", set before this window existed
@@ -95,6 +97,44 @@ public partial class MainWindow : FluentWindow
         TrackGrid.ScrollIntoView(item);
         TrackGrid.UpdateLayout(); // realize the row if it was virtualized away
         if (TrackGrid.Columns[0].GetCellContent(item)?.Parent is DataGridCell cell) cell.Focus();
+    }
+
+    // Delete removes the selected playlist ("All songs" can't be removed).
+    private void PlaylistList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Delete || sender is not ListBox { SelectedItem: PlaylistItem playlist }) return;
+        e.Handled = true;
+        ViewModel.RemovePlaylistCommand.Execute(playlist);
+    }
+
+    // Adding a playlist hides the link box and removing one takes its row away; either way focus would fall back to
+    // the window or the sidebar's scroller. Put it on the selected row (the new playlist, or what was selected after the
+    // removal), unless focus is outside the playlists (× is clicked without taking focus from the song list).
+    private void OnPlaylistsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            // A collapsed link box or a removed row can keep focus until it's moved; the window has it when none does.
+            var focusLost = Keyboard.FocusedElement is not System.Windows.UIElement { IsVisible: true }
+                            || ReferenceEquals(Keyboard.FocusedElement, this);
+            if ((focusLost || PlaylistPanel.IsKeyboardFocusWithin)
+                && PlaylistList.ItemContainerGenerator.ContainerFromItem(ViewModel.SelectedPlaylist) is ListBoxItem row)
+                row.Focus();
+        }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+
+    // Escape closes the link box and goes back to the button that opened it. With no playlists yet the box stays open.
+    private void PlaylistInput_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || !ViewModel.IsAddingPlaylist || ViewModel.HasNoPlaylists) return;
+        e.Handled = true;
+        ViewModel.CancelAddingPlaylistCommand.Execute(null);
+        Dispatcher.BeginInvoke(() => AddPlaylistButton.Focus(), System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
+    // "Add playlist" shows the link box: type straight into it.
+    private void PlaylistInputPanel_IsVisibleChanged(object sender, System.Windows.DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true && ViewModel.IsAddingPlaylist)
+            Dispatcher.BeginInvoke(() => PlaylistInput.Focus(), System.Windows.Threading.DispatcherPriority.Input);
     }
 
     // DataGrid.SelectedItems isn't bindable; mirror it into the view model.

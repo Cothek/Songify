@@ -20,6 +20,11 @@
 
             <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
 
+            <!-- A number of minutes in a drop-down (check interval, idle time) -->
+            <DataTemplate x:Key="MinutesItem">
+                <TextBlock Text="{Binding StringFormat={}{0} min}" />
+            </DataTemplate>
+
             <Style x:Key="SectionHeading" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="{StaticResource FontBody}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
@@ -83,6 +88,45 @@
                                     <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                                     <Setter Property="FontWeight" Value="SemiBold" />
                                 </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- A list row that works like navigation (the playlist list): a subtle fill and an accent pill on the
+                 selected row. ListBoxItem's own accent fill is too strong for a list that always has a selection. -->
+            <Style x:Key="NavItem" TargetType="ListBoxItem">
+                <Setter Property="Padding" Value="12,6,4,6" />
+                <Setter Property="Margin" Value="0,0,0,2" />
+                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                <Setter Property="FocusVisualStyle" Value="{StaticResource DefaultControlFocusVisualStyle}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Grid>
+                                <Border x:Name="Chrome" Background="Transparent" Padding="{TemplateBinding Padding}"
+                                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                                    <ContentPresenter />
+                                </Border>
+                                <Border x:Name="Pill" Width="3" Height="16" CornerRadius="1.5" HorizontalAlignment="Left"
+                                        Background="{DynamicResource AccentFillColorDefaultBrush}" Visibility="Collapsed" />
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                    <Setter TargetName="Pill" Property="Visibility" Value="Visible" />
+                                </Trigger>
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsSelected" Value="True" />
+                                        <Condition Property="IsMouseOver" Value="True" />
+                                    </MultiTrigger.Conditions>
+                                    <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                                </MultiTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>

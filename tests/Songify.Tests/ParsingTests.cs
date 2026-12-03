@@ -86,6 +86,15 @@ public class ParsingTests
 
         var entry = Assert.Single(playlist.Entries);
         Assert.Equal(new VideoEntry("aaaaaaaaaaa", "Artist - Song", "Artist", 201), entry);
+        Assert.Equal("Mix", playlist.Title);
+    }
+
+    [Fact]
+    public void A_playlist_without_a_title_has_no_name_rather_than_a_made_up_one()
+    {
+        var root = JsonNode.Parse("""{"_type":"playlist","entries":[]}""")!;
+
+        Assert.Null(YtDlpClient.ParsePlaylist(root).Title);
     }
 
     [Fact]

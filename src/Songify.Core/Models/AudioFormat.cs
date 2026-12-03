@@ -28,6 +28,16 @@ public static class AudioFormatInfo
         _ => format.ToString(),
     };
 
+    /// <summary>The name without its explanation, e.g. "FLAC" for "FLAC (lossless)".</summary>
+    public static string ShortName(this AudioFormat format) => format switch
+    {
+        AudioFormat.Original => "Original",
+        AudioFormat.Aac => "AAC",
+        AudioFormat.Flac => "FLAC",
+        AudioFormat.Wav => "WAV",
+        _ => format.DisplayName(),
+    };
+
     public static bool IsLossless(this AudioFormat format) => format is AudioFormat.Flac or AudioFormat.Wav;
 
     /// <summary>False for lossless formats and for Original, which keeps the source's bitrate.</summary>

@@ -1,0 +1,215 @@
+<ui:FluentWindow x:Class="Songify.App.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+        xmlns:local="clr-namespace:Songify.App"
+        mc:Ignorable="d"
+        d:DataContext="{d:DesignInstance local:MainViewModel}"
+        Title="Settings" Width="680" Height="760" MinWidth="560" MinHeight="420"
+        FontSize="{StaticResource FontBody}" ShowInTaskbar="False"
+        ExtendsContentIntoTitleBar="True" WindowBackdropType="Mica" WindowCornerPreference="Round"
+        WindowStartupLocation="CenterOwner">
+
+    <!-- Every change is saved as it's made, as in the main window: there's nothing to apply or cancel. -->
+    <Window.Resources>
+        <!-- A card's title and one-line description -->
+        <Style x:Key="CardTitle" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="CardDescription" TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+        <!-- A sub-option shown under its card while the card's switch is on -->
+        <Style x:Key="SubOption" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1,0,1,1" />
+            <Setter Property="CornerRadius" Value="0,0,8,8" />
+            <Setter Property="Padding" Value="58,10,16,12" />
+            <Setter Property="Margin" Value="0,-4,0,4" />
+        </Style>
+        <Style TargetType="ui:CardControl" BasedOn="{StaticResource {x:Type ui:CardControl}}">
+            <Setter Property="Margin" Value="0,0,0,4" />
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <ui:TitleBar Title="Settings" ShowMinimize="False" ShowMaximize="False" />
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="24,4,24,16">
+
+                <!-- Sources, in the order they're tried -->
+                <TextBlock Text="Where songs come from" Style="{StaticResource SectionHeading}" Margin="0,0,0,2" />
+                <TextBlock Text="Each song comes from the first of these that has it." Style="{StaticResource Hint}" Margin="0,0,0,8" />
+
+                <ui:CardControl Icon="{ui:SymbolIcon MusicNote224}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="1. The Spotify app" Style="{StaticResource CardTitle}" />
+                            <TextBlock x:Name="SpotifyDescription" Style="{StaticResource CardDescription}"
+                                       Text="Plays each song in real time and mutes your PC while it records. Breaks Spotify's terms: use a separate free account." />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:ToggleSwitch IsChecked="{Binding RecordFromSpotify}" AutomationProperties.Name="Record songs from the Spotify app"
+                                     AutomationProperties.HelpText="{Binding Text, ElementName=SpotifyDescription}" />
+                </ui:CardControl>
+                <Border Style="{StaticResource SubOption}"
+                        Visibility="{Binding RecordFromSpotify, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox Content="Only while I'm away for" IsChecked="{Binding SpotifyOnlyWhenIdle}" MinWidth="0" />
+                            <ComboBox Margin="4,0,0,0" MinWidth="110" VerticalAlignment="Center"
+                                      ItemsSource="{Binding IdleMinuteOptions}" SelectedItem="{Binding SpotifyIdleMinutes}"
+                                      IsEnabled="{Binding SpotifyOnlyWhenIdle}"
+                                      ItemTemplate="{StaticResource MinutesItem}"
+                                      AutomationProperties.Name="Idle time in minutes before recording" />
+                        </StackPanel>
+                        <TextBlock Style="{StaticResource Hint}"
+                                   Text="Away means no keyboard or mouse use and no other app playing sound. Using the PC stops the recording; it's tried again later." />
+                        <TextBlock Text="{Binding SpotifyMissingNote}" Style="{StaticResource FieldError}" />
+                    </StackPanel>
+                </Border>
+
+                <ui:CardControl Icon="{ui:SymbolIcon Album24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="2. YouTube Music" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="The official album track, checked against the video." Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <TextBlock Text="Always used" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                </ui:CardControl>
+
+                <ui:CardControl Icon="{ui:SymbolIcon VideoClip24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="3. The video's own audio" Style="{StaticResource CardTitle}" />
+                            <TextBlock x:Name="VideoDescription" Text="When YouTube Music doesn't have the song. Flagged for you to check."
+                                       Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:ToggleSwitch IsChecked="{Binding AllowVideoFallback}" AutomationProperties.Name="Use the video's own audio"
+                                     AutomationProperties.HelpText="{Binding Text, ElementName=VideoDescription}" />
+                </ui:CardControl>
+
+                <!-- Saving -->
+                <TextBlock Text="Saving" Style="{StaticResource SectionHeading}" Margin="0,20,0,8" />
+
+                <ui:CardControl Icon="{ui:SymbolIcon Folder24}">
+                    <ui:CardControl.Header>
+                        <TextBlock Text="Save to" Style="{StaticResource CardTitle}" />
+                    </ui:CardControl.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <ui:TextBox x:Name="OutputFolderBox" Text="{Binding OutputFolder}" Width="260" AutomationProperties.Name="Save to folder" />
+                        <ui:Button Content="Browse…" Margin="8,0,0,0" VerticalAlignment="Stretch"
+                                   Command="{Binding BrowseFolderCommand}" />
+                    </StackPanel>
+                </ui:CardControl>
+                <TextBlock Text="{Binding OutputFolderError}" Style="{StaticResource FieldError}" Margin="0,0,0,8" />
+
+                <ui:CardControl Icon="{ui:SymbolIcon DocumentData24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="Format" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{Binding FormatHint}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ComboBox Width="220" ItemsSource="{Binding Formats}" DisplayMemberPath="Label"
+                              SelectedValuePath="Value" SelectedValue="{Binding SelectedFormat}"
+                              AutomationProperties.Name="Format" AutomationProperties.HelpText="{Binding FormatHint}" />
+                </ui:CardControl>
+                <Border Style="{StaticResource SubOption}"
+                        Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVisibility}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Bitrate" VerticalAlignment="Center" />
+                        <ComboBox Grid.Column="1" Width="220" ItemsSource="{Binding Bitrates}" SelectedItem="{Binding Bitrate}"
+                                  AutomationProperties.Name="Bitrate">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding StringFormat={}{0} kbps}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </Grid>
+                </Border>
+
+                <ui:CardControl Icon="{ui:SymbolIcon Rename24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="File name" Style="{StaticResource CardTitle}" />
+                            <TextBlock x:Name="FileNameDescription" Text="Use {artist}, {title}, {album}, {year} or {id}."
+                                       Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:TextBox Text="{Binding FileNameTemplate}" Width="220" AutomationProperties.Name="File name pattern"
+                                AutomationProperties.HelpText="{Binding Text, ElementName=FileNameDescription}" />
+                </ui:CardControl>
+
+                <ui:CardControl Icon="{ui:SymbolIcon Speaker224}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="Level the volume" Style="{StaticResource CardTitle}" />
+                            <TextBlock x:Name="LevelDescription" Style="{StaticResource CardDescription}"
+                                       Text="Makes every song play about equally loud, in any player. With Original, AAC keeps its own volume." />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:ToggleSwitch IsChecked="{Binding LevelOnSave}" AutomationProperties.Name="Level each song's volume as it's saved"
+                                     AutomationProperties.HelpText="{Binding Text, ElementName=LevelDescription}" />
+                </ui:CardControl>
+                <Border Style="{StaticResource SubOption}"
+                        Visibility="{Binding LevelOnSave, Converter={StaticResource BoolToVisibility}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Target loudness" VerticalAlignment="Center" />
+                        <ComboBox Grid.Column="1" Width="300" ItemsSource="{Binding LevelTargets}" DisplayMemberPath="Label"
+                                  SelectedItem="{Binding LevelTarget}" AutomationProperties.Name="Target loudness" />
+                    </Grid>
+                </Border>
+
+                <!-- App -->
+                <TextBlock Text="App" Style="{StaticResource SectionHeading}" Margin="0,20,0,8" />
+
+                <ui:CardControl Icon="{ui:SymbolIcon DarkTheme24}">
+                    <ui:CardControl.Header>
+                        <TextBlock Text="Theme" Style="{StaticResource CardTitle}" />
+                    </ui:CardControl.Header>
+                    <ComboBox Width="220" ItemsSource="{Binding ThemeOptions}" DisplayMemberPath="Label"
+                              SelectedValuePath="Value" SelectedValue="{Binding Theme}" AutomationProperties.Name="Theme" />
+                </ui:CardControl>
+
+                <ui:CardControl Icon="{ui:SymbolIcon ArrowSync24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="Check for new versions" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{Binding Update.VersionText}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:ToggleSwitch IsChecked="{Binding CheckForUpdates}" IsEnabled="{Binding Update.IsReleaseBuild}"
+                                     AutomationProperties.Name="Check for new versions"
+                                     AutomationProperties.HelpText="{Binding Update.VersionText}" />
+                </ui:CardControl>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Padding="24,12" BorderThickness="0,1,0,0"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                Background="{DynamicResource LayerFillColorDefaultBrush}">
+            <ui:Button x:Name="CloseButton" Content="Close" HorizontalAlignment="Right" MinWidth="90" IsCancel="True" />
+        </Border>
+    </Grid>
+</ui:FluentWindow>
