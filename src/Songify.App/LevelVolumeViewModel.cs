@@ -102,16 +102,22 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
         _includeSubfolders = settings.LevelIncludeSubfolders;
         _saveCopies = settings.LevelSaveCopies;
         _copiesFolder = settings.LevelCopiesFolder ?? DefaultCopiesFolder(_folder);
-        _target = Targets.FirstOrDefault(t => t.Value == settings.LevelTargetLufs) ?? Targets[0];
+        _target = TargetFor(settings.LevelTargetLufs);
         _loading = false;
     }
 
-    public IReadOnlyList<Choice<double>> Targets { get; } =
+    /// <summary>The loudness targets offered here and in the main settings (levelling as songs are saved).</summary>
+    public static IReadOnlyList<Choice<double>> TargetChoices { get; } =
     [
         new(-14, "−14 LUFS: like Spotify and YouTube"),
         new(-16, "−16 LUFS: like Apple Music"),
         new(-18, "−18 LUFS: ReplayGain's level (quieter, so fewer songs are held back by their peaks)"),
     ];
+
+    /// <summary>The choice for a saved target; a hand-edited value not in the list shows as the nearest.</summary>
+    public static Choice<double> TargetFor(double lufs) => TargetChoices.MinBy(t => Math.Abs(t.Value - lufs))!;
+
+    public IReadOnlyList<Choice<double>> Targets => TargetChoices;
 
     public ObservableCollection<LevelFileItem> Files { get; } = [];
 
@@ -215,7 +221,8 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
     {
         if (_loading) return;
         foreach (var file in Files) Plan(file);
-        SaveSettings();
+        // Saved only when picked here: the main settings set it too while this window is open.
+        _service.UpdateSettings(s => s.LevelTargetLufs = value.Value);
         Refresh();
     }
 
@@ -228,7 +235,6 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
             s.LevelIncludeSubfolders = IncludeSubfolders;
             s.LevelSaveCopies = SaveCopies;
             s.LevelCopiesFolder = string.Equals(CopiesFolder, DefaultCopiesFolder(Folder), StringComparison.OrdinalIgnoreCase) ? null : CopiesFolder;
-            s.LevelTargetLufs = Target.Value;
         });
     }
 

@@ -155,7 +155,7 @@ public sealed class SongEditIntegrationTests : IDisposable
         _encoder = new AudioEncoder(_tools);
         var work = Directory.CreateDirectory(Path.Combine(_dir.FullName, "work")).FullName;
         _processor = new TrackProcessor(new YtDlpClient(_tools), new YouTubeMusicClient(_http), new SpotifyTrackResolver(_http),
-            null, _encoder, _http, work);
+            null, _encoder, new VolumeLeveller(_encoder, _tools, work), _http, work);
         _settings = new AppSettings { OutputFolder = Directory.CreateDirectory(Path.Combine(_dir.FullName, "out")).FullName };
     }
 

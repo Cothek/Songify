@@ -42,6 +42,7 @@ public sealed partial class MainViewModel : ObservableObject
     public IReadOnlyList<int> Bitrates { get; } = AudioFormatInfo.Bitrates;
     public IReadOnlyList<int> PollIntervals { get; } = [5, 10, 15, 30, 60];
     public IReadOnlyList<int> IdleMinuteOptions { get; } = [2, 5, 10, 15, 30];
+    public IReadOnlyList<Choice<double>> LevelTargets => LevelVolumeViewModel.TargetChoices;
     public IReadOnlyList<Choice<AppTheme>> ThemeOptions { get; } =
     [
         new(AppTheme.System, "Match Windows"),
@@ -61,7 +62,9 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _monitoringEnabled;
     [ObservableProperty] private int _pollIntervalMinutes;
     [ObservableProperty] private bool _allowVideoFallback;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(FormatHint))] private bool _recordFromSpotify;
+    [ObservableProperty] private bool _levelOnSave;
+    [ObservableProperty] private Choice<double> _levelTarget = LevelVolumeViewModel.TargetChoices[0];
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(FormatHint), nameof(SpotifyMissingNote))] private bool _recordFromSpotify;
     [ObservableProperty] private bool _spotifyOnlyWhenIdle;
     [ObservableProperty] private int _spotifyIdleMinutes;
     [ObservableProperty] private AppTheme _theme;
@@ -87,11 +90,16 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Shown under the bitrate and read by screen readers as the Format box's help text.</summary>
     public string FormatHint =>
         SelectedFormat == AudioFormat.Original
-            ? "Keeps YouTube's audio exactly as downloaded (usually Opus, about 130–160 kbps), so there's no bitrate to pick: no quality loss and the smallest files. Some car stereos and iTunes can't play .opus files."
-              + (RecordFromSpotify ? $" Spotify recordings are saved as Ogg Vorbis {AudioEncoder.SpotifyFreeKbps} kbps, Spotify Free's own quality." : "")
+            ? (RecordFromSpotify ? $"Spotify recordings are saved as Ogg Vorbis {AudioEncoder.SpotifyFreeKbps} kbps, Spotify Free's own quality. " : "")
+              + "Songs from YouTube keep its audio exactly as downloaded (usually Opus, about 130–160 kbps): no quality loss and the smallest files. Some car stereos and iTunes can't play .opus files."
         : SelectedFormat.IsLossless()
-            ? "Lossless has no bitrate to pick. Files are 5–10 times larger and can't sound better than YouTube's audio."
-            : "YouTube audio is about 130–160 kbps, so above 256 kbps mostly adds file size. Converting always loses a little quality; Original doesn't.";
+            ? "Lossless has no bitrate to pick. Files are 5–10 times larger and can't sound better than the source (about 160 kbps from Spotify Free or YouTube)."
+            : "Spotify Free and YouTube audio are about 130–160 kbps, so above 256 kbps mostly adds file size. Converting always loses a little quality; Original doesn't for songs from YouTube.";
+
+    /// <summary>Shown under the Spotify option when it's on but the Spotify app isn't installed.</summary>
+    public string? SpotifyMissingNote => RecordFromSpotify && _service.SpotifyMissing
+        ? "The Spotify app isn't installed, so songs come from YouTube Music. Install it from the Microsoft Store or spotify.com and sign in."
+        : null;
     public bool HasNoPlaylists => Playlists.Count == 0;
     public bool HasNoTracks => Tracks.Count == 0;
 
@@ -119,6 +127,8 @@ public sealed partial class MainViewModel : ObservableObject
         MonitoringEnabled = s.MonitoringEnabled;
         PollIntervalMinutes = s.PollIntervalMinutes;
         AllowVideoFallback = s.AllowVideoFallback;
+        LevelOnSave = s.LevelOnSave;
+        LevelTarget = LevelVolumeViewModel.TargetFor(s.LevelTargetLufs);
         RecordFromSpotify = s.RecordFromSpotify;
         SpotifyOnlyWhenIdle = s.SpotifyOnlyWhenIdle;
         // A hand-edited value outside the list would leave the box blank: show the nearest choice.
@@ -127,6 +137,8 @@ public sealed partial class MainViewModel : ObservableObject
         CheckForUpdates = s.CheckForUpdates;
         foreach (var url in s.Playlists) Playlists.Add(url);
         _loading = false;
+        // A hand-edited target shows as the nearest choice: save at what's shown.
+        if (LevelTarget.Value != s.LevelTargetLufs) service.UpdateSettings(x => x.LevelTargetLufs = LevelTarget.Value);
 
         foreach (var track in service.GetTracks()) AddTrack(track);
         TracksView = CollectionViewSource.GetDefaultView(Tracks);
@@ -210,6 +222,13 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnMonitoringEnabledChanged(bool value) => PushSettings();
     partial void OnPollIntervalMinutesChanged(int value) => PushSettings();
     partial void OnAllowVideoFallbackChanged(bool value) => PushSettings();
+    partial void OnLevelOnSaveChanged(bool value) => PushSettings();
+
+    // Saved only when it changes: the "Level volume" window sets it too.
+    partial void OnLevelTargetChanged(Choice<double> value)
+    {
+        if (!_loading) _service.UpdateSettings(s => s.LevelTargetLufs = value.Value);
+    }
     partial void OnRecordFromSpotifyChanged(bool value) => PushSettings();
     partial void OnSpotifyOnlyWhenIdleChanged(bool value) => PushSettings();
     partial void OnSpotifyIdleMinutesChanged(int value) => PushSettings();
@@ -250,6 +269,7 @@ public sealed partial class MainViewModel : ObservableObject
             s.MonitoringEnabled = MonitoringEnabled;
             s.PollIntervalMinutes = PollIntervalMinutes;
             s.AllowVideoFallback = AllowVideoFallback;
+            s.LevelOnSave = LevelOnSave;
             s.RecordFromSpotify = RecordFromSpotify;
             s.SpotifyOnlyWhenIdle = SpotifyOnlyWhenIdle;
             s.SpotifyIdleMinutes = SpotifyIdleMinutes;
@@ -326,7 +346,16 @@ public sealed partial class MainViewModel : ObservableObject
     private bool CanLevelVolume() => Update.Stage != UpdateStage.Restarting;
 
     [RelayCommand(CanExecute = nameof(CanLevelVolume))]
-    private void LevelVolume() => LevelVolumeRequested?.Invoke(new LevelVolumeViewModel(_service));
+    private void LevelVolume()
+    {
+        var level = new LevelVolumeViewModel(_service);
+        // One target for both: show the one picked there in the settings here.
+        level.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(LevelVolumeViewModel.Target)) LevelTarget = level.Target;
+        };
+        LevelVolumeRequested?.Invoke(level);
+    }
 
     /// <summary>Asks the window to show the "Edit song" dialog.</summary>
     public event Action<EditSongViewModel>? EditRequested;

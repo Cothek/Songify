@@ -4,8 +4,8 @@ Windows app that watches YouTube playlists and saves each song as an audio file 
 
 For each video in a playlist it:
 
-1. Searches YouTube Music for the official album track (no music-video intros/outros) and checks it against the video's title, artist and length.
-2. If no confident match exists and **Record it from the Spotify app** is on (off by default), finds the song on Spotify and records it from the Spotify desktop app (see [Spotify recording](#spotify-recording)).
+1. With **Record songs from the Spotify app first** on (the default for new installs), finds the song on Spotify and records it from the Spotify desktop app (see [Spotify recording](#spotify-recording)).
+2. If Spotify doesn't have the song or can't record it, searches YouTube Music for the official album track (no music-video intros/outros) and checks it against the video's title, artist and length.
 3. Otherwise saves the video's own audio and flags it "Saved – check".
 4. Converts to MP3, AAC, Opus, Ogg Vorbis, FLAC or WAV with ffmpeg, or with **Original** keeps YouTube's audio stream untouched (usually Opus, about 130–160 kbps, saved as `.opus`). Writes title/artist/album tags and cover art to every format except WAV (and the rare Original that isn't Opus, AAC, Vorbis or MP3, saved as `.mka`); the song list's Quality column shows each file's codec and bitrate.
 
@@ -18,6 +18,8 @@ Songs saved from the video's audio or from a lower-confidence match are listed u
 Editing fixes names, not the recording: if the saved audio is the wrong version, editing won't change that.
 
 ## Levelling the volume
+
+New songs are levelled as they're saved (**Level each song's volume as it's saved**, under Saving, on by default). Songify measures the downloaded or recorded audio and applies the change while converting it, so there's no second conversion. With the **Original** format, Opus audio is levelled through its header without converting it; AAC audio (.m4a, which YouTube sends now and then) is saved at its own volume. A song that can't be measured is saved at its own volume and noted in the log. It costs a second or two per song. Songs saved earlier aren't changed: level them with **Level volume…**. Both use the same target.
 
 **Level volume…** (above the song list) makes the songs in any folder play equally loud, in any player. It measures each song's loudness (EBU R128, with ffmpeg) and turns it up or down to the target you pick: −14 LUFS (like Spotify and YouTube), −16 or −18. A quiet song is turned up only until its peaks reach −1 dBTP, so it never clips; it may then stay a little quieter than the rest.
 
@@ -34,15 +36,17 @@ By default the levelled songs are saved as copies in a separate folder (`<folder
 
 ## Spotify recording
 
-For songs YouTube Music doesn't have, Songify can record the album version from the Spotify desktop app (a Free account works). Without the Spotify API it finds the song through Deezer (for the recording's ISRC) and MusicBrainz (which links many ISRCs to Spotify), so many songs, especially less popular ones, can't be found and fall back to the video's audio.
+Songify records each song from the Spotify desktop app first (a Free account works), so you get Spotify's album version. Without the Spotify API it finds the song through Deezer (for the recording's ISRC) and MusicBrainz (which links many ISRCs to Spotify), so many songs, especially less popular ones, can't be found; they come from YouTube Music instead, as do all songs if the Spotify app isn't installed (the setting then says so). Spotify Free streams at 160 kbps, about the same as YouTube Music's album audio, and the recording is encoded once more, so it isn't higher quality than a YouTube Music album track.
 
-How a recording works: Songify opens the song in Spotify, records only Spotify's audio (Windows per-app capture), and uses what Spotify reports as playing to cut out ads and anything played after the song. Recordings run in real time, one at a time. While recording, Songify mutes your PC's sound output (the recording isn't affected); if Songify crashes mid-recording, it unmutes on its next start. With **Only when idle** (on by default), it waits until nobody has used the keyboard or mouse for the chosen time and no other app is playing sound, and drops and later retries a recording if you touch the PC.
+Spotify recording is on by default for new installs only. If you used an earlier version, turn on **Record songs from the Spotify app first** under **Where songs come from**.
+
+How a recording works: Songify opens the song in Spotify, records only Spotify's audio (Windows per-app capture), and uses what Spotify reports as playing to cut out ads and anything played after the song. Recordings run in real time, one at a time, so a long playlist takes hours; songs show "Waiting to record" meanwhile. While recording, Songify mutes your PC's sound output (the recording isn't affected); if Songify crashes mid-recording, it unmutes on its next start. With **Only when idle** (on by default), it waits until nobody has used the keyboard or mouse for the chosen time and no other app is playing sound, and drops and later retries a recording if you touch the PC.
 
 - Keep Spotify's own volume at 100% and don't mute Spotify in the Windows volume mixer: the recording follows them.
 - Turn off Crossfade and Automix in Spotify's Playback settings if your account has them: they blend the song into the next one.
 - With **Original** format, recordings are saved as Ogg Vorbis 160 kbps, Spotify Free's own quality.
-- If Spotify plays something else (Free accounts have an unpublished daily limit on choosing songs), Songify tries that song again an hour later, up to three times, then saves the video's audio. Other songs keep recording meanwhile. Any other recording failure saves the video's audio right away.
-- If Deezer or MusicBrainz can't be reached, the song is marked Failed (as when YouTube Music is down) rather than saved as video audio; use **Try again** later.
+- If Spotify plays something else (Free accounts have an unpublished daily limit on choosing songs), Songify pauses recording for an hour, then records the next songs and tries that one again, up to three times before taking it from YouTube. Any other recording failure takes the song from YouTube right away.
+- If Deezer or MusicBrainz can't be reached, the song is marked Failed (as when YouTube Music is down) rather than taken from YouTube; use **Try again** later.
 - Recording breaks Spotify's Terms of Use and could get the account banned. Use a separate free account.
 
 ## Download

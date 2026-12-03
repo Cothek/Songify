@@ -24,6 +24,9 @@ public enum LevelMethod
     Reencode,
 }
 
+/// <summary>The change planned for a song being saved (<see cref="VolumeLeveller.PlanSaveAsync"/>).</summary>
+public sealed record SaveLevel(double GainDb, LevelMethod Method);
+
 /// <param name="CodecArgs">ffmpeg's codec arguments for <see cref="LevelMethod.Rewrite"/> and <see cref="LevelMethod.Reencode"/>.</param>
 public sealed record LevelAnalysis(Loudness Loudness, LevelMethod Method, IReadOnlyList<string> CodecArgs);
 
@@ -63,7 +66,13 @@ public sealed partial class VolumeLeveller(AudioEncoder encoder, ToolManager too
             throw new InvalidOperationException("Not a readable audio file.");
         }
         var (method, codecArgs) = MethodFor(Path.GetExtension(path), probe.StdOut);
+        return new LevelAnalysis(await MeasureAsync(path, ct), method, codecArgs);
+    }
 
+    /// <summary>How loud any audio file ffmpeg reads is (it decodes the whole file).</summary>
+    /// <exception cref="InvalidOperationException">It can't be measured; the message says why.</exception>
+    public async Task<Loudness> MeasureAsync(string path, CancellationToken ct)
+    {
         var measured = await ProcessRunner.RunAsync(tools.Ffmpeg,
         [
             "-hide_banner", "-nostats", "-nostdin", "-i", path, "-map", "0:a:0",
@@ -77,8 +86,79 @@ public sealed partial class VolumeLeveller(AudioEncoder encoder, ToolManager too
         var loudness = ParseLoudness(measured.StdErr)
                        ?? throw new InvalidOperationException("Couldn't measure it: the audio may be damaged.");
         if (loudness.IntegratedLufs <= SilenceLufs) throw new InvalidOperationException("Silent, or too quiet to measure.");
-        return new LevelAnalysis(loudness, method, codecArgs);
+        return loudness;
     }
+
+    /// <summary>
+    /// How a song being saved with <paramref name="output"/> can be levelled: while it's encoded, or for audio that's
+    /// copied as it is (<see cref="AudioFormat.Original"/>) losslessly afterwards (MP3, Opus). Null when it can't be
+    /// without re-encoding it (copied AAC or Vorbis).
+    /// </summary>
+    public static LevelMethod? SaveMethodFor(OutputPlan output) =>
+        !output.AudioArgs.Contains("copy") ? (output.Extension is ".flac" or ".wav" ? LevelMethod.Rewrite : LevelMethod.Reencode)
+        : output.Extension == ".mp3" ? LevelMethod.Mp3Gain
+        : output.Extension == ".opus" ? LevelMethod.OpusHeader
+        : null;
+
+    /// <summary>
+    /// Measures a song about to be saved from <paramref name="input"/> and plans the change that brings it to
+    /// <paramref name="targetLufs"/>. No level when it needs none, or when it can't be levelled (then
+    /// <c>WhyNot</c> says why): the song is saved at its own volume rather than not at all.
+    /// </summary>
+    public async Task<(SaveLevel? Level, string? WhyNot)> PlanSaveAsync(
+        string input, OutputPlan output, double targetLufs, CancellationToken ct)
+    {
+        if (SaveMethodFor(output) is not { } method)
+            return (null, $"{output.Quality} can't be levelled without converting it");
+        Loudness loudness;
+        try
+        {
+            loudness = await MeasureAsync(input, ct);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return (null, ex.Message);
+        }
+        var gain = PlanGain(loudness, targetLufs, method);
+        return (gain == 0 ? null : new SaveLevel(gain, method), null);
+    }
+
+    /// <summary><paramref name="output"/> with <paramref name="level"/> applied while encoding (not for copied audio).</summary>
+    public static OutputPlan WithGain(OutputPlan output, SaveLevel? level) =>
+        level?.Method is LevelMethod.Rewrite or LevelMethod.Reencode
+            ? output with { AudioArgs = ["-af", VolumeFilter(level.GainDb), .. output.AudioArgs] }
+            : output;
+
+    /// <summary>
+    /// For copied MP3 or Opus audio: applies <paramref name="level"/> to the encoded file, losslessly. Returns the change
+    /// applied in dB (MP3 changes in whole steps; for other methods, the gain already applied while encoding), or null
+    /// when the file couldn't be changed (logged; it stays at its own volume).
+    /// </summary>
+    public static async Task<double?> ApplyAfterEncodingAsync(string path, SaveLevel level, CancellationToken ct)
+    {
+        if (level.Method is not (LevelMethod.Mp3Gain or LevelMethod.OpusHeader)) return level.GainDb;
+        var bytes = await File.ReadAllBytesAsync(path, ct);
+        double applied;
+        try
+        {
+            applied = AdjustInPlace(bytes, level.Method, level.GainDb);
+        }
+        catch (InvalidDataException ex)
+        {
+            AppLog.Warn($"Couldn't level {Path.GetFileName(path)}, so it keeps its own volume: {ex.Message}");
+            return null;
+        }
+        await File.WriteAllBytesAsync(path, bytes, ct);
+        return applied;
+    }
+
+    /// <summary>Changes an MP3's frame gains, or an Ogg Opus header's output gain, in <paramref name="file"/>. Returns the change in dB.</summary>
+    private static double AdjustInPlace(byte[] file, LevelMethod method, double gainDb) =>
+        method == LevelMethod.Mp3Gain
+            ? Mp3Gain.Adjust(file, (int)Math.Round(gainDb / Mp3Gain.StepDb)) * Mp3Gain.StepDb
+            : OpusGain.Adjust(file, gainDb);
+
+    private static string VolumeFilter(double gainDb) => string.Create(CultureInfo.InvariantCulture, $"volume={gainDb:0.##}dB");
 
     /// <summary>How a file is levelled, from its extension and ffprobe's JSON for its first audio stream.</summary>
     public static (LevelMethod Method, IReadOnlyList<string> CodecArgs) MethodFor(string extension, string probeJson)
@@ -143,11 +223,15 @@ public sealed partial class VolumeLeveller(AudioEncoder encoder, ToolManager too
     /// <see cref="PeakCeilingDb"/>, and in whole steps for MP3. 0 when it's already within
     /// <see cref="MinimumChangeDb"/> (or an MP3 step) of the target.
     /// </summary>
-    public static double PlanGain(LevelAnalysis analysis, double targetLufs)
+    public static double PlanGain(LevelAnalysis analysis, double targetLufs) =>
+        PlanGain(analysis.Loudness, targetLufs, analysis.Method);
+
+    /// <inheritdoc cref="PlanGain(LevelAnalysis, double)"/>
+    public static double PlanGain(Loudness loudness, double targetLufs, LevelMethod method)
     {
-        var gain = targetLufs - analysis.Loudness.IntegratedLufs;
-        if (gain > 0) gain = Math.Min(gain, Math.Max(0, PeakCeilingDb - analysis.Loudness.TruePeakDb));
-        if (analysis.Method == LevelMethod.Mp3Gain)
+        var gain = targetLufs - loudness.IntegratedLufs;
+        if (gain > 0) gain = Math.Min(gain, Math.Max(0, PeakCeilingDb - loudness.TruePeakDb));
+        if (method == LevelMethod.Mp3Gain)
             // Up: round down, so the peak limit holds. Down: to the nearest step.
             return (gain > 0 ? Math.Floor(gain / Mp3Gain.StepDb) : Math.Round(gain / Mp3Gain.StepDb)) * Mp3Gain.StepDb;
         return Math.Abs(gain) < MinimumChangeDb ? 0 : Math.Round(gain, 1);
@@ -174,9 +258,7 @@ public sealed partial class VolumeLeveller(AudioEncoder encoder, ToolManager too
             if (analysis.Method is LevelMethod.Mp3Gain or LevelMethod.OpusHeader)
             {
                 var bytes = await File.ReadAllBytesAsync(source, ct);
-                applied = analysis.Method == LevelMethod.Mp3Gain
-                    ? Mp3Gain.Adjust(bytes, (int)Math.Round(gainDb / Mp3Gain.StepDb)) * Mp3Gain.StepDb
-                    : OpusGain.Adjust(bytes, gainDb);
+                applied = AdjustInPlace(bytes, analysis.Method, gainDb);
                 if (kept.Other.Count == current.Other.Count)
                     await File.WriteAllBytesAsync(output, bytes, ct);
                 else
@@ -189,8 +271,7 @@ public sealed partial class VolumeLeveller(AudioEncoder encoder, ToolManager too
             }
             else
             {
-                var volume = string.Create(CultureInfo.InvariantCulture, $"volume={gainDb:0.##}dB");
-                var plan = AudioEncoder.PlanRetag(extension) with { AudioArgs = ["-af", volume, .. analysis.CodecArgs] };
+                var plan = AudioEncoder.PlanRetag(extension) with { AudioArgs = ["-af", VolumeFilter(gainDb), .. analysis.CodecArgs] };
                 await encoder.RewriteAsync(source, output, plan, kept, current.Tags, work, ct);
                 applied = gainDb;
             }

@@ -7,32 +7,41 @@ using Songify.Core.YouTube;
 
 namespace Songify.Core.Processing;
 
-/// <summary>A track waiting for the Spotify recorder, with what to save if recording fails.</summary>
+/// <summary>A track waiting for the Spotify recorder. If recording fails, the song comes from YouTube instead.</summary>
 public sealed class SpotifyJob
 {
-    internal SpotifyJob(TrackRecord track, TrackProcessor.SourcePlan plan, SpotifyMatch match, ParsedTitle parsed, string fallbackNote)
+    internal SpotifyJob(TrackRecord track, TrackProcessor.SourcePlan plan, SpotifyMatch match, ParsedTitle parsed)
     {
         Track = track;
         Plan = plan;
         Match = match;
         Parsed = parsed;
-        FallbackNote = fallbackNote;
     }
 
     public TrackRecord Track { get; }
     public SpotifyMatch Match { get; }
     internal TrackProcessor.SourcePlan Plan { get; }
     internal ParsedTitle Parsed { get; }
-    /// <summary>Why YouTube Music had no album version; shown if the video's audio is saved instead.</summary>
-    internal string FallbackNote { get; }
-    /// <summary>Times Spotify didn't play the song so far.</summary>
+    /// <summary>Times Spotify didn't play the song, or the recording was interrupted, so far.</summary>
     internal int DidNotPlayCount { get; set; }
+}
+
+/// <summary>What became of a <see cref="SpotifyJob"/>.</summary>
+/// <param name="RetryAt">Spotify played something else, or the recording kept being interrupted: record the song again then.</param>
+/// <param name="FromYouTube">Not recorded: take the song from YouTube, noting <paramref name="WhyNotSpotify"/> if it needs checking.</param>
+/// <param name="PauseRecordings">Spotify played something else (likely Free's daily limit): no song should be recorded before <paramref name="RetryAt"/>.</param>
+public sealed record RecordOutcome(
+    DateTimeOffset? RetryAt = null, bool FromYouTube = false, string? WhyNotSpotify = null, bool PauseRecordings = false)
+{
+    public static readonly RecordOutcome Saved = new();
+    public static readonly RecordOutcome TurnedOff = new(FromYouTube: true);
 }
 
 /// <summary>
 /// Turns one playlist video into an audio file:
-/// 1) find the official album track on YouTube Music, 2) optionally record it from the Spotify app,
-/// 3) otherwise use the video's own audio; then download, encode to the chosen format, tag, and save.
+/// 1) record it from the Spotify app (when turned on and Spotify has the song), 2) otherwise find the official
+/// album track on YouTube Music, 3) otherwise use the video's own audio; then download, encode to the chosen
+/// format, tag, and save.
 /// </summary>
 public sealed class TrackProcessor(
     YtDlpClient ytDlp,
@@ -40,6 +49,7 @@ public sealed class TrackProcessor(
     SpotifyTrackResolver spotifyResolver,
     ISpotifyRecorder? spotifyRecorder,
     AudioEncoder encoder,
+    VolumeLeveller leveller,
     HttpClient http,
     string workRoot)
 {
@@ -56,9 +66,13 @@ public sealed class TrackProcessor(
     /// Processes a track the caller has already claimed (Status = Matching). Returns a job for
     /// <see cref="RecordAsync"/> when the song should be recorded from Spotify; otherwise the track is finished.
     /// </summary>
-    public async Task<SpotifyJob?> ProcessAsync(TrackRecord track, AppSettings settings, CancellationToken ct)
+    /// <param name="afterRecording">
+    /// The outcome of a recording that didn't work out (<see cref="RecordOutcome.FromYouTube"/>): Spotify is skipped.
+    /// </param>
+    public async Task<SpotifyJob?> ProcessAsync(
+        TrackRecord track, AppSettings settings, CancellationToken ct, RecordOutcome? afterRecording = null)
     {
-        var choice = await ChooseSourceAsync(track, settings, ct);
+        var choice = await ChooseSourceAsync(track, settings, afterRecording, ct);
         if (choice is SpotifyJob job)
         {
             track.Status = TrackStatus.WaitingToRecord;
@@ -71,23 +85,20 @@ public sealed class TrackProcessor(
 
     /// <summary>
     /// Records a <see cref="SpotifyJob"/> and saves it. Run one at a time: it plays the song in real time.
-    /// Falls back to the video's audio if Spotify can't play or record the song. Returns when to try again
-    /// if Spotify played something else (e.g. the Free daily limit); the caller re-queues the job then, so one
-    /// such song doesn't hold up the others. <paramref name="settings"/> is read live: a job may wait for days.
+    /// If Spotify played something else (e.g. the Free daily limit), says when to try again; the caller re-queues the
+    /// job then, so one such song doesn't hold up the others. If Spotify can't record the song (or recording was turned
+    /// off), says to take it from YouTube; the caller hands it back to the download workers with this outcome, so
+    /// downloads don't hold up recordings. <paramref name="settings"/> is read live: a job may wait for days.
     /// While <paramref name="held"/> is true (an update waits to restart), a recording doesn't start.
     /// </summary>
-    public async Task<DateTimeOffset?> RecordAsync(
+    public async Task<RecordOutcome> RecordAsync(
         SpotifyJob job, Func<AppSettings> settings, CancellationToken ct, Func<bool>? held = null)
     {
         var track = job.Track;
         if (!settings().RecordFromSpotify || spotifyRecorder is null)
-        {
-            // Turned off while the job was waiting.
-            await SaveVideoFallbackAsync(job, job.FallbackNote, settings(), ct);
-            return null;
-        }
+            return RecordOutcome.TurnedOff; // while the job was waiting
 
-        DateTimeOffset? retryAt = null;
+        var outcome = RecordOutcome.Saved;
         await InWorkDirAsync("spotify-" + track.VideoId, async work =>
         {
             var options = new RecordingOptions(
@@ -107,20 +118,27 @@ public sealed class TrackProcessor(
             {
                 recording = await spotifyRecorder.RecordAsync(job.Match.Track, options, work, OnPhase, ct);
             }
-            catch (SpotifyRecordingException ex) when (ex.Failure == SpotifyFailure.DidNotPlay && ++job.DidNotPlayCount < DidNotPlayAttempts)
+            catch (SpotifyRecordingException ex) when (ex.Failure is SpotifyFailure.DidNotPlay or SpotifyFailure.Interrupted
+                                                       && ++job.DidNotPlayCount < DidNotPlayAttempts)
             {
-                retryAt = DateTimeOffset.Now + DidNotPlayRetryDelay;
+                var retryAt = DateTimeOffset.Now + DidNotPlayRetryDelay;
+                outcome = new RecordOutcome(RetryAt: retryAt, PauseRecordings: ex.Failure == SpotifyFailure.DidNotPlay);
                 track.Status = TrackStatus.WaitingToRecord;
                 track.Note = $"{ex.Message} Trying again at {retryAt:t}.";
                 AppLog.Warn($"{track.OriginalTitle}: {track.Note}");
                 return;
             }
+            catch (SpotifyRecordingException ex) when (ex.Failure == SpotifyFailure.TurnedOff)
+            {
+                outcome = RecordOutcome.TurnedOff;
+                return;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Any recorder failure (no sound device, capture error…) still leaves the video's audio.
+                // Any recorder failure (no sound device, capture error…) still leaves YouTube.
                 var reason = ex is SpotifyRecordingException ? ex.Message : $"unexpected error ({ex.Message})";
                 AppLog.Warn($"Spotify recording failed for \"{track.OriginalTitle}\": {reason}");
-                await SaveVideoFallbackAsync(job, $"{job.FallbackNote}. Spotify recording failed: {reason.TrimEnd('.')}", settings(), ct);
+                outcome = new RecordOutcome(FromYouTube: true, WhyNotSpotify: $"Spotify recording failed: {reason.TrimEnd('.')}");
                 return;
             }
 
@@ -128,7 +146,7 @@ public sealed class TrackProcessor(
             var output = AudioEncoder.PlanRecordingOutput(current.Format, current.BitrateKbps);
             await SaveAsync(track, job.Plan, recording, output, job.Plan.Tags, work, current, ct);
         });
-        return retryAt;
+        return outcome;
     }
 
     /// <summary>Reads the tags of a saved song's file.</summary>
@@ -224,12 +242,6 @@ public sealed class TrackProcessor(
         track.Album = tags.Album;
     }
 
-    private async Task SaveVideoFallbackAsync(SpotifyJob job, string note, AppSettings settings, CancellationToken ct)
-    {
-        if (VideoPlan(job.Track, job.Parsed, note, settings) is { } plan)
-            await InWorkDirAsync(job.Track.VideoId, work => DownloadAndSaveAsync(job.Track, plan, work, settings, ct));
-    }
-
     /// <summary>Runs <paramref name="action"/> in a fresh temp folder that is deleted afterwards.</summary>
     private Task InWorkDirAsync(string name, Func<string, Task> action) => WorkDir.RunAsync(workRoot, name, action);
 
@@ -250,7 +262,14 @@ public sealed class TrackProcessor(
         track.Status = TrackStatus.Encoding;
         var extension = output.Extension;
         var encoded = Path.Combine(work, "encoded" + extension);
-        await encoder.EncodeAsync(input, encoded, output, tags, cover, work, ct);
+        var (level, notLevelled) = settings.LevelOnSave
+            ? await leveller.PlanSaveAsync(input, output, settings.LevelTargetLufs, ct)
+            : (null, null);
+        await encoder.EncodeAsync(input, encoded, VolumeLeveller.WithGain(output, level), tags, cover, work, ct);
+        double? applied = level is null ? null : await VolumeLeveller.ApplyAfterEncodingAsync(encoded, level, ct);
+        var levelled = applied is { } db ? $", {db:+0.0;-0.0} dB"
+            : notLevelled is not null ? $", at its own volume: {notLevelled.TrimEnd('.')}"
+            : "";
 
         Directory.CreateDirectory(settings.OutputFolder);
         var baseName = FileNamer.BuildBaseName(settings.FileNameTemplate, tags, plan.Id);
@@ -270,7 +289,7 @@ public sealed class TrackProcessor(
         track.FilePath = finalPath;
         track.Quality = output.Quality;
         track.Status = TrackStatus.Done;
-        AppLog.Info($"Saved {Path.GetFileName(finalPath)} ({plan.Source})");
+        AppLog.Info($"Saved {Path.GetFileName(finalPath)} ({plan.Source}{levelled})");
     }
 
     /// <summary>
@@ -288,11 +307,55 @@ public sealed class TrackProcessor(
         TrackSource Source, string Id, TrackTags Tags, IReadOnlyList<string> CoverUrls,
         double? Score, bool NeedsReview, string? Note);
 
+    /// <summary>Whether the Spotify app is missing although recording from it is on (shown in the settings).</summary>
+    public bool SpotifyMissing => spotifyRecorder is { IsInstalled: false };
+
+    private int _loggedSpotifyMissing;
+
     /// <summary>A <see cref="SourcePlan"/>, a <see cref="SpotifyJob"/>, or null when the track failed.</summary>
-    private async Task<object?> ChooseSourceAsync(TrackRecord track, AppSettings settings, CancellationToken ct)
+    internal async Task<object?> ChooseSourceAsync(
+        TrackRecord track, AppSettings settings, RecordOutcome? afterRecording, CancellationToken ct)
     {
         var parsed = TitleParser.Parse(track.OriginalTitle, track.Channel);
 
+        string? whyNotSpotify = null;
+        if (afterRecording is { FromYouTube: true })
+        {
+            whyNotSpotify = afterRecording.WhyNotSpotify;
+        }
+        else if (settings.RecordFromSpotify && spotifyRecorder is not null)
+        {
+            if (!spotifyRecorder.IsInstalled)
+            {
+                // Don't queue a recording that can only fail, after maybe waiting for the PC to be idle. The settings
+                // say Spotify is missing, so this isn't repeated in every song's note.
+                if (Interlocked.Exchange(ref _loggedSpotifyMissing, 1) == 0)
+                    AppLog.Warn("The Spotify app isn't installed, so songs come from YouTube Music");
+            }
+            else
+            {
+                // A lookup outage throws (the track fails and can be tried again) rather than settling for YouTube.
+                var match = await spotifyResolver.FindAsync(parsed, track.DurationSeconds, settings.MinMatchScore, ct);
+                if (match is not null)
+                {
+                    AppLog.Info($"Found \"{track.OriginalTitle}\" on Spotify → {match.Track.Artist} - {match.Track.Title} ({match.Score:0.00}); queued to record");
+                    return new SpotifyJob(track, SpotifyPlan(match), match, parsed);
+                }
+                whyNotSpotify = "Not found on Spotify";
+            }
+        }
+
+        return await ChooseYouTubeAsync(track, parsed, whyNotSpotify, settings, ct);
+    }
+
+    /// <summary>
+    /// The YouTube Music album track, else the video's own audio; null when the track failed.
+    /// <paramref name="whyNotSpotify"/> (when Spotify recording is on) is added to the note of a song to check,
+    /// after the reason to check it; a confident album track needs no note.
+    /// </summary>
+    private async Task<SourcePlan?> ChooseYouTubeAsync(
+        TrackRecord track, ParsedTitle parsed, string? whyNotSpotify, AppSettings settings, CancellationToken ct)
+    {
         IReadOnlyList<MusicTrack> candidates;
         try
         {
@@ -314,7 +377,8 @@ public sealed class TrackProcessor(
         {
             var confident = best.Score >= ConfidentScore;
             AppLog.Info($"Matched \"{track.OriginalTitle}\" → {best.Track.Artists} - {best.Track.Title} ({best.Score:0.00})");
-            return MusicPlan(best.Track, best.Score, !confident, confident ? null : "Lower-confidence match; check it's the right song");
+            return MusicPlan(best.Track, best.Score, !confident,
+                confident ? null : Notes("Lower-confidence match; check it's the right song", whyNotSpotify));
         }
 
         if (track.Channel?.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase) == true)
@@ -324,23 +388,15 @@ public sealed class TrackProcessor(
                 YouTubeUrls.Thumbnails(track.VideoId), null, false, null);
         }
 
-        var note = best is null
+        var note = Notes(best is null
             ? "No YouTube Music results"
-            : $"No confident YouTube Music match (best {best.Score:0.00}: {best.Track.Artists} - {best.Track.Title})";
-
-        if (settings.RecordFromSpotify && spotifyRecorder is not null)
-        {
-            var match = await spotifyResolver.FindAsync(parsed, track.DurationSeconds, settings.MinMatchScore, ct);
-            if (match is not null)
-            {
-                AppLog.Info($"Found \"{track.OriginalTitle}\" on Spotify → {match.Track.Artist} - {match.Track.Title} ({match.Score:0.00}); queued to record");
-                return new SpotifyJob(track, SpotifyPlan(match), match, parsed, note);
-            }
-            note += ". Not found on Spotify";
-        }
-
+            : $"No confident YouTube Music match (best {best.Score:0.00}: {best.Track.Artists} - {best.Track.Title})", whyNotSpotify)!;
         return VideoPlan(track, parsed, note, settings);
     }
+
+    /// <summary>Joins note sentences, skipping missing ones; null when there are none.</summary>
+    private static string? Notes(params string?[] parts) =>
+        parts.Where(p => p is not null).ToList() is { Count: > 0 } present ? string.Join(". ", present) : null;
 
     /// <summary>The video's own audio, or null (track marked failed) when that fallback is turned off.</summary>
     private static SourcePlan? VideoPlan(TrackRecord track, ParsedTitle parsed, string note, AppSettings settings)

@@ -30,6 +30,8 @@ public enum SpotifyFailure
     Unavailable,
     /// <summary>Spotify played something else or nothing (e.g. the Free daily limit). Worth retrying later.</summary>
     DidNotPlay,
+    /// <summary>Keyboard or mouse use kept stopping the recording. Worth retrying later; other songs aren't affected.</summary>
+    Interrupted,
     /// <summary>The recording is unusable: wrong length (skipped, stalled), silent, or glitched.</summary>
     WrongLength,
     /// <summary>Spotify recording was turned off while the song waited to be recorded.</summary>
@@ -46,6 +48,9 @@ public interface ISpotifyRecorder
 {
     /// <summary>Undoes what a recording cut short by a crash left behind (the muted sound output). Call once at startup.</summary>
     void RecoverFromCrash();
+
+    /// <summary>Whether the Spotify desktop app is installed (it registers the spotify: link Songify opens songs with).</summary>
+    bool IsInstalled { get; }
 
     /// <summary>
     /// Records <paramref name="track"/> into a WAV file in <paramref name="workDir"/> and returns its path,

@@ -39,6 +39,16 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
 
     public void RecoverFromCrash() => _mute.RestoreAfterCrash();
 
+    // Both the Microsoft Store and the spotify.com installs register the link; without it, starting Spotify fails.
+    public bool IsInstalled
+    {
+        get
+        {
+            using var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey("spotify");
+            return key is not null;
+        }
+    }
+
     public async Task<string> RecordAsync(
         SpotifyTrack track, RecordingOptions options, string workDir, Action<RecordingPhase> phase, CancellationToken ct)
     {
@@ -52,7 +62,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                 var path = await RecordOnceAsync(track, abortOnInput: options.RequiredIdle() is not null, workDir, ct);
                 if (path is not null) return path;
                 if (++interruptions >= MaxInterruptions)
-                    throw new SpotifyRecordingException(SpotifyFailure.DidNotPlay, "The recording kept getting interrupted by keyboard or mouse use.");
+                    throw new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted by keyboard or mouse use.");
                 AppLog.Info($"Stopped recording \"{track.Title}\" because the PC is in use; it will be recorded once it's idle again");
             }
         }

@@ -198,11 +198,22 @@
                 <ui:TextBox Text="{Binding FileNameTemplate}" AutomationProperties.Name="File name pattern" />
                 <TextBlock Style="{StaticResource Hint}" Text="Use {artist}, {title}, {album}, {year} or {id}." />
 
-                <!-- Fallbacks, in the order they're tried -->
-                <TextBlock Text="If YouTube Music has no album version" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
-                <CheckBox IsChecked="{Binding RecordFromSpotify}">
-                    <TextBlock TextWrapping="Wrap" Text="Record it from the Spotify app" />
+                <CheckBox Margin="0,12,0,0" IsChecked="{Binding LevelOnSave}">
+                    <TextBlock TextWrapping="Wrap" Text="Level each song's volume as it's saved" />
                 </CheckBox>
+                <TextBlock Text="Target loudness" Style="{StaticResource FieldLabel}" Margin="0,8,0,4" />
+                <ComboBox ItemsSource="{Binding LevelTargets}" DisplayMemberPath="Label"
+                          SelectedItem="{Binding LevelTarget}" IsEnabled="{Binding LevelOnSave}"
+                          AutomationProperties.Name="Target loudness" />
+                <TextBlock Style="{StaticResource Hint}"
+                           Text="Turns each song up or down so they all play about equally loud, in any player. Quiet songs are turned up only as far as their peaks allow. With Original, Opus is levelled without converting it; AAC is saved at its own volume." />
+
+                <!-- Sources, in the order they're tried -->
+                <TextBlock Text="Where songs come from" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
+                <CheckBox IsChecked="{Binding RecordFromSpotify}">
+                    <TextBlock TextWrapping="Wrap" Text="Record songs from the Spotify app first" />
+                </CheckBox>
+                <TextBlock Text="{Binding SpotifyMissingNote}" Style="{StaticResource FieldError}" />
                 <TextBlock Style="{StaticResource Hint}"
                            Text="Plays each song in the Spotify desktop app in real time and mutes your PC's sound while it records. Keep Spotify's own volume at 100%, and Crossfade and Automix off if your account has them. Recording breaks Spotify's terms and could get the account banned, so use a separate free account." />
                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0" IsEnabled="{Binding RecordFromSpotify}">
@@ -221,8 +232,10 @@
                 <TextBlock Style="{StaticResource Hint}"
                            Text="Idle means no keyboard or mouse use and no other app playing sound. Touching the PC stops the recording; it's retried later." />
 
-                <CheckBox Margin="0,16,0,0" IsChecked="{Binding AllowVideoFallback}">
-                    <TextBlock TextWrapping="Wrap" Text="Otherwise, save the video's audio (flagged for you to check)" />
+                <TextBlock Style="{StaticResource Hint}" Margin="0,16,0,0"
+                           Text="Other songs come from YouTube Music's album version." />
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding AllowVideoFallback}">
+                    <TextBlock TextWrapping="Wrap" Text="If YouTube Music doesn't have the song, save the video's audio (flagged for you to check)" />
                 </CheckBox>
 
                 <TextBlock Text="Appearance" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
