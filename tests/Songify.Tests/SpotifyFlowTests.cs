@@ -57,7 +57,7 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     {
         var tools = new ToolManager(Path.Combine(_dir.FullName, "tools"), _http);
         return new TrackProcessor(new YtDlpClient(tools), new YouTubeMusicClient(_http), new SpotifyTrackResolver(_http),
-            recorder, new AudioEncoder(tools), _http, _dir.FullName);
+            recorder, new AudioEncoder(tools), new VolumeLeveller(new AudioEncoder(tools), tools, _dir.FullName), _http, _dir.FullName);
     }
 
     private static (SpotifyJob Job, TrackRecord Track) Job()

@@ -19,6 +19,8 @@ Editing fixes names, not the recording: if the saved audio is the wrong version,
 
 ## Levelling the volume
 
+New songs are levelled as they're saved (**Level each song's volume as it's saved**, under Saving, on by default). Songify measures the downloaded or recorded audio and applies the change while converting it, so there's no second conversion. With the **Original** format, Opus audio is levelled through its header without converting it; AAC audio (.m4a, which YouTube sends now and then) is saved at its own volume. A song that can't be measured is saved at its own volume and noted in the log. It costs a second or two per song. Songs saved earlier aren't changed: level them with **Level volume…**. Both use the same target.
+
 **Level volume…** (above the song list) makes the songs in any folder play equally loud, in any player. It measures each song's loudness (EBU R128, with ffmpeg) and turns it up or down to the target you pick: −14 LUFS (like Spotify and YouTube), −16 or −18. A quiet song is turned up only until its peaks reach −1 dBTP, so it never clips; it may then stay a little quieter than the rest.
 
 The volume itself changes, not a ReplayGain tag, so it works in players that ignore those tags (Windows Media Player, many phones and cars):

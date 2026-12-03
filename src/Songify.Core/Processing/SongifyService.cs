@@ -77,9 +77,9 @@ public sealed class SongifyService : IAsyncDisposable
         _tools = new ToolManager(paths.ToolsDir, _http);
         _ytDlp = new YtDlpClient(_tools);
         var encoder = new AudioEncoder(_tools);
-        _processor = new TrackProcessor(_ytDlp, new YouTubeMusicClient(_http), new SpotifyTrackResolver(_http), spotifyRecorder,
-            encoder, _http, paths.WorkDir);
         _leveller = new VolumeLeveller(encoder, _tools, paths.WorkDir);
+        _processor = new TrackProcessor(_ytDlp, new YouTubeMusicClient(_http), new SpotifyTrackResolver(_http), spotifyRecorder,
+            encoder, _leveller, _http, paths.WorkDir);
 
         _settings = (JsonFile.Load<AppSettings>(paths.SettingsFile) ?? new AppSettings()).Sanitize();
         _tracks = (JsonFile.Load<List<TrackRecord>>(paths.LibraryFile) ?? [])

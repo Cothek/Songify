@@ -41,6 +41,56 @@ public class LevellingTests
         Assert.Equal(0, VolumeLeveller.PlanGain(Analysis(-13.4, -3, LevelMethod.Mp3Gain), -14));        // under half a step
     }
 
+    [Theory]
+    [InlineData(AudioFormat.Mp3, null, LevelMethod.Reencode)]
+    [InlineData(AudioFormat.Aac, null, LevelMethod.Reencode)]
+    [InlineData(AudioFormat.Opus, null, LevelMethod.Reencode)]
+    [InlineData(AudioFormat.Vorbis, null, LevelMethod.Reencode)]
+    [InlineData(AudioFormat.Flac, null, LevelMethod.Rewrite)]
+    [InlineData(AudioFormat.Wav, null, LevelMethod.Rewrite)]
+    [InlineData(AudioFormat.Original, "opus", LevelMethod.OpusHeader)]
+    [InlineData(AudioFormat.Original, "mp3", LevelMethod.Mp3Gain)]
+    [InlineData(AudioFormat.Original, "mp4a.40.2", null)]
+    [InlineData(AudioFormat.Original, "vorbis", null)]
+    [InlineData(AudioFormat.Original, "alac", null)]
+    public void A_song_being_saved_is_levelled_while_encoding_or_losslessly_after(AudioFormat format, string? codec, LevelMethod? method)
+    {
+        Assert.Equal(method, VolumeLeveller.SaveMethodFor(AudioEncoder.PlanOutput(format, 192, codec, 128)));
+    }
+
+    [Fact]
+    public void A_spotify_recording_saved_as_original_is_levelled_while_encoding()
+    {
+        Assert.Equal(LevelMethod.Reencode, VolumeLeveller.SaveMethodFor(AudioEncoder.PlanRecordingOutput(AudioFormat.Original, 320)));
+    }
+
+    [Fact]
+    public void The_gain_goes_into_the_encoding_only_when_the_audio_is_encoded()
+    {
+        var mp3 = AudioEncoder.PlanOutput(AudioFormat.Mp3, 320, null, null);
+        Assert.Equal(["-af", "volume=-3.5dB", .. mp3.AudioArgs],
+            VolumeLeveller.WithGain(mp3, new SaveLevel(-3.5, LevelMethod.Reencode)).AudioArgs);
+        var opus = AudioEncoder.PlanOutput(AudioFormat.Original, 0, "opus", 130);
+        Assert.Same(opus, VolumeLeveller.WithGain(opus, new SaveLevel(-3.5, LevelMethod.OpusHeader)));
+        Assert.Same(mp3, VolumeLeveller.WithGain(mp3, null));
+    }
+
+    [Fact]
+    public async Task A_copied_file_that_cant_be_levelled_keeps_its_own_volume()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, [1, 2, 3, 4]);
+            Assert.Null(await VolumeLeveller.ApplyAfterEncodingAsync(path, new SaveLevel(-3, LevelMethod.OpusHeader), default));
+            Assert.Equal([1, 2, 3, 4], await File.ReadAllBytesAsync(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void Loudness_is_read_from_ffmpegs_summary()
     {
@@ -447,6 +497,26 @@ public sealed class LevellingIntegrationTests : IDisposable
 
         Assert.True(applied < -1);
         Assert.Equal(before.Loudness.IntegratedLufs + applied, (await _leveller.AnalyzeAsync(copy, default)).Loudness.IntegratedLufs, 0.3);
+    }
+
+    [Theory]
+    [InlineData(AudioFormat.Mp3)]
+    [InlineData(AudioFormat.Flac)]
+    [InlineData(AudioFormat.Original)] // Opus copied as it is, levelled through its header
+    public async Task A_song_is_levelled_as_its_saved(AudioFormat format)
+    {
+        if (!Enabled) return;
+        var input = await SongAsync(AudioFormat.Original); // a download: Ogg Opus
+        var output = AudioEncoder.PlanOutput(format, 192, "opus", 160);
+        var (level, whyNot) = await _leveller.PlanSaveAsync(input, output, Target, default);
+        Assert.Null(whyNot);
+        Assert.NotNull(level);
+
+        var saved = Path.Combine(_dir.FullName, "saved" + output.Extension);
+        await _encoder.EncodeAsync(input, saved, VolumeLeveller.WithGain(output, level), Tags, null, _dir.FullName, default);
+        await VolumeLeveller.ApplyAfterEncodingAsync(saved, level, default);
+
+        Assert.Equal(Target, (await _leveller.MeasureAsync(saved, default)).IntegratedLufs, format == AudioFormat.Mp3 ? 0.5 : 0.3);
     }
 
     [Fact]

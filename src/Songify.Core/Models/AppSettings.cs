@@ -56,7 +56,10 @@ public sealed class AppSettings
     /// <summary>Null: "&lt;folder&gt; (levelled)" next to the levelled folder.</summary>
     public string? LevelCopiesFolder { get; set; }
 
-    /// <summary>The loudness songs are brought to, in LUFS.</summary>
+    /// <summary>Bring each song to <see cref="LevelTargetLufs"/> as it's saved (copied AAC and Vorbis audio can't be).</summary>
+    public bool LevelOnSave { get; set; } = true;
+
+    /// <summary>The loudness songs are brought to, in LUFS: as they're saved, and by "Level volume".</summary>
     public double LevelTargetLufs { get; set; } = DefaultLevelTarget;
 
     public const double DefaultLevelTarget = -14;

@@ -13,7 +13,10 @@ public class SettingsTests
         {
             var file = Path.Combine(dir.FullName, "settings.json");
             File.WriteAllText(file, """{ "Format": "Flac" }"""); // written before the theme setting existed
-            Assert.Equal(AppTheme.System, JsonFile.Load<AppSettings>(file)!.Theme);
+            var older = JsonFile.Load<AppSettings>(file)!;
+            Assert.Equal(AppTheme.System, older.Theme);
+            Assert.True(older.LevelOnSave); // upgraders get new songs levelled too
+            Assert.Equal(AppSettings.DefaultLevelTarget, older.LevelTargetLufs);
 
             JsonFile.Save(file, new AppSettings { Theme = AppTheme.Dark });
             Assert.Equal(AppTheme.Dark, JsonFile.Load<AppSettings>(file)!.Theme);

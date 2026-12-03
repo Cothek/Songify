@@ -49,6 +49,7 @@ public sealed class TrackProcessor(
     SpotifyTrackResolver spotifyResolver,
     ISpotifyRecorder? spotifyRecorder,
     AudioEncoder encoder,
+    VolumeLeveller leveller,
     HttpClient http,
     string workRoot)
 {
@@ -261,7 +262,14 @@ public sealed class TrackProcessor(
         track.Status = TrackStatus.Encoding;
         var extension = output.Extension;
         var encoded = Path.Combine(work, "encoded" + extension);
-        await encoder.EncodeAsync(input, encoded, output, tags, cover, work, ct);
+        var (level, notLevelled) = settings.LevelOnSave
+            ? await leveller.PlanSaveAsync(input, output, settings.LevelTargetLufs, ct)
+            : (null, null);
+        await encoder.EncodeAsync(input, encoded, VolumeLeveller.WithGain(output, level), tags, cover, work, ct);
+        double? applied = level is null ? null : await VolumeLeveller.ApplyAfterEncodingAsync(encoded, level, ct);
+        var levelled = applied is { } db ? $", {db:+0.0;-0.0} dB"
+            : notLevelled is not null ? $", at its own volume: {notLevelled.TrimEnd('.')}"
+            : "";
 
         Directory.CreateDirectory(settings.OutputFolder);
         var baseName = FileNamer.BuildBaseName(settings.FileNameTemplate, tags, plan.Id);
@@ -281,7 +289,7 @@ public sealed class TrackProcessor(
         track.FilePath = finalPath;
         track.Quality = output.Quality;
         track.Status = TrackStatus.Done;
-        AppLog.Info($"Saved {Path.GetFileName(finalPath)} ({plan.Source})");
+        AppLog.Info($"Saved {Path.GetFileName(finalPath)} ({plan.Source}{levelled})");
     }
 
     /// <summary>

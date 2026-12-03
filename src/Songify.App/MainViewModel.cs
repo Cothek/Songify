@@ -42,6 +42,7 @@ public sealed partial class MainViewModel : ObservableObject
     public IReadOnlyList<int> Bitrates { get; } = AudioFormatInfo.Bitrates;
     public IReadOnlyList<int> PollIntervals { get; } = [5, 10, 15, 30, 60];
     public IReadOnlyList<int> IdleMinuteOptions { get; } = [2, 5, 10, 15, 30];
+    public IReadOnlyList<Choice<double>> LevelTargets => LevelVolumeViewModel.TargetChoices;
     public IReadOnlyList<Choice<AppTheme>> ThemeOptions { get; } =
     [
         new(AppTheme.System, "Match Windows"),
@@ -61,6 +62,8 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _monitoringEnabled;
     [ObservableProperty] private int _pollIntervalMinutes;
     [ObservableProperty] private bool _allowVideoFallback;
+    [ObservableProperty] private bool _levelOnSave;
+    [ObservableProperty] private Choice<double> _levelTarget = LevelVolumeViewModel.TargetChoices[0];
     [ObservableProperty, NotifyPropertyChangedFor(nameof(FormatHint), nameof(SpotifyMissingNote))] private bool _recordFromSpotify;
     [ObservableProperty] private bool _spotifyOnlyWhenIdle;
     [ObservableProperty] private int _spotifyIdleMinutes;
@@ -124,6 +127,8 @@ public sealed partial class MainViewModel : ObservableObject
         MonitoringEnabled = s.MonitoringEnabled;
         PollIntervalMinutes = s.PollIntervalMinutes;
         AllowVideoFallback = s.AllowVideoFallback;
+        LevelOnSave = s.LevelOnSave;
+        LevelTarget = LevelVolumeViewModel.TargetFor(s.LevelTargetLufs);
         RecordFromSpotify = s.RecordFromSpotify;
         SpotifyOnlyWhenIdle = s.SpotifyOnlyWhenIdle;
         // A hand-edited value outside the list would leave the box blank: show the nearest choice.
@@ -132,6 +137,8 @@ public sealed partial class MainViewModel : ObservableObject
         CheckForUpdates = s.CheckForUpdates;
         foreach (var url in s.Playlists) Playlists.Add(url);
         _loading = false;
+        // A hand-edited target shows as the nearest choice: save at what's shown.
+        if (LevelTarget.Value != s.LevelTargetLufs) service.UpdateSettings(x => x.LevelTargetLufs = LevelTarget.Value);
 
         foreach (var track in service.GetTracks()) AddTrack(track);
         TracksView = CollectionViewSource.GetDefaultView(Tracks);
@@ -215,6 +222,13 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnMonitoringEnabledChanged(bool value) => PushSettings();
     partial void OnPollIntervalMinutesChanged(int value) => PushSettings();
     partial void OnAllowVideoFallbackChanged(bool value) => PushSettings();
+    partial void OnLevelOnSaveChanged(bool value) => PushSettings();
+
+    // Saved only when it changes: the "Level volume" window sets it too.
+    partial void OnLevelTargetChanged(Choice<double> value)
+    {
+        if (!_loading) _service.UpdateSettings(s => s.LevelTargetLufs = value.Value);
+    }
     partial void OnRecordFromSpotifyChanged(bool value) => PushSettings();
     partial void OnSpotifyOnlyWhenIdleChanged(bool value) => PushSettings();
     partial void OnSpotifyIdleMinutesChanged(int value) => PushSettings();
@@ -255,6 +269,7 @@ public sealed partial class MainViewModel : ObservableObject
             s.MonitoringEnabled = MonitoringEnabled;
             s.PollIntervalMinutes = PollIntervalMinutes;
             s.AllowVideoFallback = AllowVideoFallback;
+            s.LevelOnSave = LevelOnSave;
             s.RecordFromSpotify = RecordFromSpotify;
             s.SpotifyOnlyWhenIdle = SpotifyOnlyWhenIdle;
             s.SpotifyIdleMinutes = SpotifyIdleMinutes;
@@ -331,7 +346,16 @@ public sealed partial class MainViewModel : ObservableObject
     private bool CanLevelVolume() => Update.Stage != UpdateStage.Restarting;
 
     [RelayCommand(CanExecute = nameof(CanLevelVolume))]
-    private void LevelVolume() => LevelVolumeRequested?.Invoke(new LevelVolumeViewModel(_service));
+    private void LevelVolume()
+    {
+        var level = new LevelVolumeViewModel(_service);
+        // One target for both: show the one picked there in the settings here.
+        level.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(LevelVolumeViewModel.Target)) LevelTarget = level.Target;
+        };
+        LevelVolumeRequested?.Invoke(level);
+    }
 
     /// <summary>Asks the window to show the "Edit song" dialog.</summary>
     public event Action<EditSongViewModel>? EditRequested;

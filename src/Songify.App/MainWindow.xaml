@@ -198,6 +198,16 @@
                 <ui:TextBox Text="{Binding FileNameTemplate}" AutomationProperties.Name="File name pattern" />
                 <TextBlock Style="{StaticResource Hint}" Text="Use {artist}, {title}, {album}, {year} or {id}." />
 
+                <CheckBox Margin="0,12,0,0" IsChecked="{Binding LevelOnSave}">
+                    <TextBlock TextWrapping="Wrap" Text="Level each song's volume as it's saved" />
+                </CheckBox>
+                <TextBlock Text="Target loudness" Style="{StaticResource FieldLabel}" Margin="0,8,0,4" />
+                <ComboBox ItemsSource="{Binding LevelTargets}" DisplayMemberPath="Label"
+                          SelectedItem="{Binding LevelTarget}" IsEnabled="{Binding LevelOnSave}"
+                          AutomationProperties.Name="Target loudness" />
+                <TextBlock Style="{StaticResource Hint}"
+                           Text="Turns each song up or down so they all play about equally loud, in any player. Quiet songs are turned up only as far as their peaks allow. With Original, Opus is levelled without converting it; AAC is saved at its own volume." />
+
                 <!-- Sources, in the order they're tried -->
                 <TextBlock Text="Where songs come from" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
                 <CheckBox IsChecked="{Binding RecordFromSpotify}">
