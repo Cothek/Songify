@@ -15,7 +15,7 @@ Songify remembers every video it has processed, so a song is never downloaded tw
 
 The left side lists your playlists by name, each with its number of songs and what's happening to them (for example "42 songs · 2 to check"). Click a playlist to show only its songs, or **All songs** for every song. **Add playlist** takes a YouTube playlist link; remove one with the × on its row, the Delete key or right-click → **Remove playlist** (its songs stay in the list and in the folder). A playlist shows its link until Songify has checked it once and learned its name. A song that's on more than one playlist is saved once and shows under the playlist that found it first.
 
-Below the playlists, a summary shows where songs are saved, in which format, at which loudness and from which sources. **Settings** (the gear at the top right) changes those, along with the file name pattern, the theme and update checks. Changes are saved as you make them.
+Below the playlists, a summary shows where songs are saved, in which format, at which loudness and from which sources. **Settings** (the gear at the summary's top right) changes those, along with the file name pattern, the theme and update checks. Changes are saved as you make them.
 
 ## Checking and editing songs
 
