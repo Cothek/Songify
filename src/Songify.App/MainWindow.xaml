@@ -104,9 +104,15 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Grid.ColumnSpan="2" Title="Songify" />
+        <ui:TitleBar Grid.Row="0" Grid.ColumnSpan="2" Title="Songify">
+            <ui:TitleBar.TrailingContent>
+                <ui:Button x:Name="SettingsButton" Appearance="Transparent" Icon="{ui:SymbolIcon Settings20}" Padding="10,6"
+                           BorderThickness="0" VerticalAlignment="Center" Margin="0,0,4,0"
+                           ToolTip="Settings" AutomationProperties.Name="Settings" Command="{Binding OpenSettingsCommand}" />
+            </ui:TitleBar.TrailingContent>
+        </ui:TitleBar>
 
-        <!-- Sidebar: the playlists, and a summary of where and how songs are saved (changed in Settings) -->
+        <!-- Sidebar: the playlists, and a summary of where and how songs are saved (changed in Settings, the title bar's gear) -->
         <Grid Grid.Row="1" Grid.Column="0" Margin="16,4,16,16">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
@@ -214,10 +220,6 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
                     <ui:SymbolIcon Symbol="Folder20" VerticalAlignment="Top" Margin="0,1,10,0"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Column="1">
@@ -226,8 +228,6 @@
                         <TextBlock Text="{Binding SourcesSummary}" Style="{StaticResource Hint}" Margin="0,2,0,0"
                                    AutomationProperties.Name="{Binding SourcesSummarySpoken}" />
                     </StackPanel>
-                    <ui:Button Grid.Row="1" Grid.Column="1" Content="Settings…" Icon="{ui:SymbolIcon Settings16}"
-                               HorizontalAlignment="Right" Margin="0,8,0,0" Command="{Binding OpenSettingsCommand}" />
                 </Grid>
             </ui:Card>
         </Grid>
