@@ -104,15 +104,9 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Grid.ColumnSpan="2" Title="Songify">
-            <ui:TitleBar.TrailingContent>
-                <ui:Button x:Name="SettingsButton" Appearance="Transparent" Icon="{ui:SymbolIcon Settings20}" Padding="10,6"
-                           BorderThickness="0" VerticalAlignment="Center" Margin="0,0,4,0"
-                           ToolTip="Settings" AutomationProperties.Name="Settings" Command="{Binding OpenSettingsCommand}" />
-            </ui:TitleBar.TrailingContent>
-        </ui:TitleBar>
+        <ui:TitleBar Grid.Row="0" Grid.ColumnSpan="2" Title="Songify" />
 
-        <!-- Sidebar: the playlists, and a summary of where and how songs are saved (changed in Settings, the title bar's gear) -->
+        <!-- Sidebar: the playlists, and a summary of where and how songs are saved (changed in Settings, the summary's gear) -->
         <Grid Grid.Row="1" Grid.Column="0" Margin="16,4,16,16">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
@@ -219,15 +213,26 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <ui:SymbolIcon Symbol="Folder20" VerticalAlignment="Top" Margin="0,1,10,0"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <StackPanel Grid.Column="1">
-                        <TextBlock Text="{Binding OutputFolder}" TextTrimming="CharacterEllipsis" ToolTip="{Binding OutputFolder}" />
-                        <TextBlock Text="{Binding SavingSummary}" Style="{StaticResource Hint}" Margin="0,2,0,0" />
-                        <TextBlock Text="{Binding SourcesSummary}" Style="{StaticResource Hint}" Margin="0,2,0,0"
-                                   AutomationProperties.Name="{Binding SourcesSummarySpoken}" />
-                    </StackPanel>
+                    <TextBlock Grid.Column="1" Text="{Binding OutputFolder}" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding OutputFolder}" VerticalAlignment="Top" />
+                    <!-- Pulled into the card's padding so the gear sits in the corner. Only the folder line shares its width. -->
+                    <ui:Button Grid.Column="2" Appearance="Transparent" Icon="{ui:SymbolIcon Settings20}" Padding="6"
+                               VerticalAlignment="Top" Margin="8,-4,-6,-6"
+                               ToolTip="Settings" AutomationProperties.Name="Settings" Command="{Binding OpenSettingsCommand}" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding SavingSummary}"
+                               Style="{StaticResource Hint}" Margin="0,2,0,0" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding SourcesSummary}"
+                               Style="{StaticResource Hint}" Margin="0,2,0,0"
+                               AutomationProperties.Name="{Binding SourcesSummarySpoken}" />
                 </Grid>
             </ui:Card>
         </Grid>
