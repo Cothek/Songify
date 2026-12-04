@@ -197,11 +197,18 @@
                         <StackPanel>
                             <TextBlock Text="Check for new versions" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{Binding Update.VersionText}" Style="{StaticResource CardDescription}" />
+                            <TextBlock x:Name="CheckNowResult" Text="{Binding Update.CheckNowResult}" Margin="0,4,0,0"
+                                       TextWrapping="Wrap" Style="{StaticResource HideWhenEmpty}"
+                                       AutomationProperties.LiveSetting="Polite" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <ui:ToggleSwitch IsChecked="{Binding CheckForUpdates}" IsEnabled="{Binding Update.IsReleaseBuild}"
-                                     AutomationProperties.Name="Check for new versions"
-                                     AutomationProperties.HelpText="{Binding Update.VersionText}" />
+                    <StackPanel Orientation="Horizontal">
+                        <ui:Button Content="Check now" Margin="0,0,16,0" Command="{Binding Update.CheckNowCommand}"
+                                   AutomationProperties.HelpText="Asks GitHub for a newer version now" />
+                        <ui:ToggleSwitch IsChecked="{Binding CheckForUpdates}" IsEnabled="{Binding Update.IsReleaseBuild}"
+                                         AutomationProperties.Name="Check for new versions"
+                                         AutomationProperties.HelpText="{Binding Update.VersionText}" />
+                    </StackPanel>
                 </ui:CardControl>
             </StackPanel>
         </ScrollViewer>

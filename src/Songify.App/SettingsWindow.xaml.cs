@@ -27,13 +27,22 @@ public partial class SettingsWindow : FluentWindow
             MessageBox.Show(this, SpotifyQuestion, "Record from Spotify?", MessageBoxButton.OKCancel, MessageBoxImage.Warning)
                 == MessageBoxResult.OK;
         viewModel.OutputFolderError = null; // a message from before this window opened isn't news
+        if (!viewModel.Update.CheckNowCommand.IsRunning) viewModel.Update.CheckNowResult = null; // else it says "Checking…"
         viewModel.PropertyChanged += OnViewModelChanged;
+        viewModel.Update.PropertyChanged += OnUpdateChanged;
         Closing += (_, e) => SaveTypedText(viewModel, e);
         Closed += (_, _) =>
         {
             viewModel.ConfirmSpotifyRecording = null;
             viewModel.PropertyChanged -= OnViewModelChanged;
+            viewModel.Update.PropertyChanged -= OnUpdateChanged;
         };
+    }
+
+    // Screen readers announce what "Check now" found.
+    private void OnUpdateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(UpdateViewModel.CheckNowResult)) CheckNowResult.Announce();
     }
 
     /// <summary>A folder rejected as the window was being closed, so its message hasn't been seen.</summary>

@@ -1,5 +1,4 @@
-﻿using System.Windows.Automation.Peers;
-using System.Windows.Controls;
+﻿using System.Windows.Controls;
 using System.Windows.Input;
 using Songify.Core.Models;
 using Wpf.Ui.Controls;
@@ -31,11 +30,14 @@ public partial class MainWindow : FluentWindow
         if (e.PropertyName == nameof(UpdateViewModel.Stage)) AnnounceUpdate();
     }
 
-    private void AnnounceUpdate() => Dispatcher.BeginInvoke(() =>
+    private void AnnounceUpdate()
     {
-        UIElementAutomationPeer.CreatePeerForElement(UpdateMessage)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
-        if (ViewModel.Update.Stage == UpdateStage.Downloading) CancelUpdateButton.Focus();
-    }, System.Windows.Threading.DispatcherPriority.Background);
+        UpdateMessage.Announce();
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (ViewModel.Update.Stage == UpdateStage.Downloading) CancelUpdateButton.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
 
     private MainViewModel ViewModel => (MainViewModel)DataContext;
 

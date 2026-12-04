@@ -21,6 +21,12 @@ public sealed record AppVersion(Version Core, string? Prerelease = null)
 /// <param name="Sha256">The zip's SHA-256 as GitHub reports it (hex), when it does.</param>
 public sealed record AvailableUpdate(Version Version, string PageUrl, string ZipUrl, long ZipSize, string? Sha256 = null);
 
+/// <summary>
+/// What asking GitHub found: a newer release, or none. <paramref name="Failed"/>: GitHub couldn't be asked (no
+/// answer, an error status, or an unreadable reply); <paramref name="Update"/> is then null.
+/// </summary>
+public sealed record UpdateCheck(AvailableUpdate? Update, bool Failed = false);
+
 /// <summary>An update that didn't start, so Songify went back to the version it had.</summary>
 /// <param name="Announced">The user has been told.</param>
 public sealed record FailedUpdate(Version Version, bool Announced = false);
@@ -42,6 +48,7 @@ public sealed class AppUpdater(HttpClient http, string localDir)
     private const string OldSuffix = ".old", NewSuffix = ".new", FailedSuffix = ".failed";
     private const int RenameAttempts = 5;
     private static readonly TimeSpan RenameRetryDelay = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(20);
 
     private string UpdateDir => Path.Combine(localDir, "update");
 
@@ -94,28 +101,31 @@ public sealed class AppUpdater(HttpClient http, string localDir)
         && uri.Scheme == Uri.UriSchemeHttps && uri.Host == "github.com" && uri.IsDefaultPort
         && uri.AbsolutePath.StartsWith($"/{Repository}/{pathPrefix}", StringComparison.Ordinal);
 
-    /// <summary>Asks GitHub for the latest release. Null when up to date; network problems are logged, not thrown.</summary>
-    public async Task<AvailableUpdate?> CheckAsync(AppVersion current, CancellationToken ct)
+    /// <summary>Asks GitHub for the latest release. Network problems are logged and reported, not thrown.</summary>
+    public async Task<UpdateCheck> CheckAsync(AppVersion current, CancellationToken ct)
     {
         try
         {
+            // The shared client allows minutes for downloads; someone may be waiting on this answer.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(CheckTimeout);
             using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseUrl);
             request.Headers.Accept.ParseAdd("application/vnd.github+json");
-            using var response = await http.SendAsync(request, ct);
+            using var response = await http.SendAsync(request, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
                 AppLog.Warn($"Update check failed: GitHub answered {(int)response.StatusCode}");
-                return null;
+                return new UpdateCheck(null, Failed: true);
             }
-            var update = ParseLatestRelease(await response.Content.ReadAsStringAsync(ct), current);
+            var update = ParseLatestRelease(await response.Content.ReadAsStringAsync(timeout.Token), current);
             if (update is not null) AppLog.Info($"Songify {update.Version} is available");
-            return update;
+            return new UpdateCheck(update);
         }
         catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException
                                    || (ex is TaskCanceledException && !ct.IsCancellationRequested))
         {
             AppLog.Warn($"Update check failed: {ex.Message}");
-            return null;
+            return new UpdateCheck(null, Failed: true);
         }
     }
 

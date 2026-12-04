@@ -117,19 +117,63 @@ public sealed partial class UpdateViewModel : ObservableObject
     /// <summary>Asks GitHub once, if updates are on and nothing is already shown.</summary>
     public async Task CheckAsync()
     {
-        if (CurrentVersion is null || !_service.Settings.CheckForUpdates || Stage != UpdateStage.None) return;
-        await _cleanup;
-        var update = await _service.Updater.CheckAsync(CurrentVersion, CancellationToken.None);
-        if (update is null || update.Version == _failed?.Version || Stage != UpdateStage.None || !_service.Settings.CheckForUpdates)
+        if (_service.Settings.CheckForUpdates) await FindAsync(manual: false);
+    }
+
+    /// <summary>What "Check now" in Settings found, or null before it's clicked.</summary>
+    [ObservableProperty] private string? _checkNowResult;
+
+    /// <summary>Asks GitHub now, whether or not the twice-a-day check is on, and says what it found.</summary>
+    [RelayCommand(CanExecute = nameof(IsReleaseBuild))]
+    private async Task CheckNowAsync()
+    {
+        if (Stage == UpdateStage.RolledBack) Hide(); // seen in the main window; asking again is what OK does
+        if (Stage != UpdateStage.None)
+        {
+            CheckNowResult = Offered;
             return;
+        }
+        CheckNowResult = "Checking…";
+        var check = await FindAsync(manual: true);
+        CheckNowResult = check switch
+        {
+            null => null, // not reached: a release build with nothing shown always asks
+            { Failed: true } => "Couldn't get an answer from GitHub. Try again later.",
+            { Update: { } found } when found.Version == _failed?.Version =>
+                $"Songify {found.Version} didn't start here last time, so it isn't offered again until a newer version is out.",
+            { Update: not null } => Offered, // by this check, or by the automatic one while this was asking
+            _ => $"Songify {CurrentVersion} is the latest version.",
+        };
+    }
+
+    /// <summary>What the main window's update bar shows now, for Settings, which covers it.</summary>
+    private string Offered => CanInstall
+        ? $"{Title}. Close Settings, then click Update and restart."
+        : $"Songify {Update?.Version} is being installed. The main window shows how far it's got.";
+
+    /// <summary>
+    /// Asks GitHub and offers what it found. Null when it didn't ask: a development build, or an update is already
+    /// shown. An automatic check offers nothing if update checks were turned off while it asked.
+    /// </summary>
+    private async Task<UpdateCheck?> FindAsync(bool manual)
+    {
+        if (CurrentVersion is null || Stage != UpdateStage.None) return null;
+        await _cleanup;
+        var check = await _service.Updater.CheckAsync(CurrentVersion, CancellationToken.None);
+        if (check.Update is not { } update || update.Version == _failed?.Version || Stage != UpdateStage.None
+            || (!manual && !_service.Settings.CheckForUpdates))
+            return check;
         Update = update;
         Stage = UpdateStage.Available;
+        return check;
     }
 
     /// <summary>Hides an offered update (update checks were turned off). An update in progress keeps going.</summary>
     public void Hide()
     {
-        if (CanDismiss) Stage = UpdateStage.None;
+        if (!CanDismiss) return;
+        Stage = UpdateStage.None;
+        CheckNowResult = null; // it pointed at the offer just hidden
     }
 
     [RelayCommand]

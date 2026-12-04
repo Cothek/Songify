@@ -170,6 +170,33 @@ public class UpdateTests
         Assert.Null(AppUpdater.ParseLatestRelease(Release("v0.4.0", asset: "Songify-arm64.zip"), V030));
         Assert.Null(AppUpdater.ParseLatestRelease("[]", V030));
     }
+
+    private static Task<UpdateCheck> Check(Func<HttpResponseMessage> answer) =>
+        new AppUpdater(new HttpClient(new Answering(answer)), Path.GetTempPath()).CheckAsync(V030, default);
+
+    [Fact]
+    public async Task A_check_tells_up_to_date_from_newer()
+    {
+        Assert.Equal(new UpdateCheck(null), await Check(() => new(HttpStatusCode.OK) { Content = new StringContent(Release("v0.3.0")) }));
+        var newer = await Check(() => new(HttpStatusCode.OK) { Content = new StringContent(Release("v0.4.0")) });
+        Assert.False(newer.Failed);
+        Assert.Equal(new Version(0, 4, 0), newer.Update?.Version);
+    }
+
+    [Fact]
+    public async Task A_check_that_gets_no_usable_answer_says_so()
+    {
+        Assert.Equal(new UpdateCheck(null, Failed: true), await Check(() => new(HttpStatusCode.Forbidden))); // rate limited
+        Assert.Equal(new UpdateCheck(null, Failed: true), await Check(() => throw new HttpRequestException("offline")));
+        Assert.Equal(new UpdateCheck(null, Failed: true), await Check(() => new(HttpStatusCode.OK) { Content = new StringContent("{ not json") }));
+    }
+
+    /// <summary>Answers every request with what <paramref name="answer"/> returns or throws.</summary>
+    private sealed class Answering(Func<HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(answer());
+    }
 }
 
 public sealed class UpdateFileTests : IDisposable
