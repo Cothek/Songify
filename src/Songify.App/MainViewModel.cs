@@ -35,7 +35,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     public ObservableCollection<TrackRecord> Tracks { get; } = [];
     public ICollectionView TracksView { get; }
-    public ObservableCollection<string> Playlists { get; } = [];
+    /// <summary>The sidebar's list: "All songs" first, then each playlist.</summary>
+    public ObservableCollection<PlaylistItem> Playlists { get; } = [];
+    private readonly PlaylistItem _allSongs = new(null, "All songs");
     public ObservableCollection<string> LogLines { get; } = [];
     public IReadOnlyList<Choice<AudioFormat>> Formats { get; } =
         [.. Enum.GetValues<AudioFormat>().OrderBy(f => f != AudioFormat.Original).Select(f => new Choice<AudioFormat>(f, f.DisplayName()))];
@@ -52,19 +54,22 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private string _newPlaylistUrl = "";
     [ObservableProperty] private string? _playlistError;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowPlaylistInput))] private bool _isAddingPlaylist;
+    [ObservableProperty] private PlaylistItem? _selectedPlaylist;
     [ObservableProperty] private string _outputFolder = "";
     [ObservableProperty] private string? _outputFolderError;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowBitrate), nameof(BitrateNote), nameof(FormatHint))]
+    [NotifyPropertyChangedFor(nameof(ShowBitrate), nameof(FormatHint), nameof(SavingSummary))]
     private AudioFormat _selectedFormat;
-    [ObservableProperty] private int _bitrate;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(SavingSummary))] private int _bitrate;
     [ObservableProperty] private string _fileNameTemplate = "";
     [ObservableProperty] private bool _monitoringEnabled;
     [ObservableProperty] private int _pollIntervalMinutes;
-    [ObservableProperty] private bool _allowVideoFallback;
-    [ObservableProperty] private bool _levelOnSave;
-    [ObservableProperty] private Choice<double> _levelTarget = LevelVolumeViewModel.TargetChoices[0];
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(FormatHint), nameof(SpotifyMissingNote))] private bool _recordFromSpotify;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(SourcesSummary), nameof(SourcesSummarySpoken))] private bool _allowVideoFallback;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(SavingSummary))] private bool _levelOnSave;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(SavingSummary))]
+    private Choice<double> _levelTarget = LevelVolumeViewModel.TargetChoices[0];
+    private bool _recordFromSpotify;
     [ObservableProperty] private bool _spotifyOnlyWhenIdle;
     [ObservableProperty] private int _spotifyIdleMinutes;
     [ObservableProperty] private AppTheme _theme;
@@ -81,27 +86,72 @@ public sealed partial class MainViewModel : ObservableObject
 
     public bool ShowBitrate => SelectedFormat.UsesBitrate();
 
-    /// <summary>Replaces the bitrate box when the format has no bitrate to choose.</summary>
-    public string? BitrateNote =>
-        SelectedFormat.UsesBitrate() ? null
-        : SelectedFormat == AudioFormat.Original ? "Same as source"
-        : "Not used (lossless)";
-
-    /// <summary>Shown under the bitrate and read by screen readers as the Format box's help text.</summary>
+    /// <summary>The Format setting's description, also read by screen readers as the box's help text.</summary>
     public string FormatHint =>
         SelectedFormat == AudioFormat.Original
-            ? (RecordFromSpotify ? $"Spotify recordings are saved as Ogg Vorbis {AudioEncoder.SpotifyFreeKbps} kbps, Spotify Free's own quality. " : "")
-              + "Songs from YouTube keep its audio exactly as downloaded (usually Opus, about 130–160 kbps): no quality loss and the smallest files. Some car stereos and iTunes can't play .opus files."
+            ? "Keeps the audio as it arrives: usually Opus from YouTube"
+              + (RecordFromSpotify ? $", Ogg Vorbis {AudioEncoder.SpotifyFreeKbps} kbps from Spotify" : "")
+              + ". No quality loss and the smallest files, but some car stereos and iTunes can't play them."
         : SelectedFormat.IsLossless()
-            ? "Lossless has no bitrate to pick. Files are 5–10 times larger and can't sound better than the source (about 160 kbps from Spotify Free or YouTube)."
-            : "Spotify Free and YouTube audio are about 130–160 kbps, so above 256 kbps mostly adds file size. Converting always loses a little quality; Original doesn't for songs from YouTube.";
+            ? "No further quality loss, but files are 5–10 times larger and can't sound better than the source."
+            : "Converting loses a little quality. Sources are about 160 kbps, so above 256 kbps mostly adds size.";
 
     /// <summary>Shown under the Spotify option when it's on but the Spotify app isn't installed.</summary>
     public string? SpotifyMissingNote => RecordFromSpotify && _service.SpotifyMissing
         ? "The Spotify app isn't installed, so songs come from YouTube Music. Install it from the Microsoft Store or spotify.com and sign in."
         : null;
-    public bool HasNoPlaylists => Playlists.Count == 0;
-    public bool HasNoTracks => Tracks.Count == 0;
+
+    /// <summary>
+    /// Record songs from the Spotify app first. Turning it on asks first (<see cref="ConfirmSpotifyRecording"/>);
+    /// a "no" leaves it off and puts the switch back, without saving or showing it on in between.
+    /// </summary>
+    public bool RecordFromSpotify
+    {
+        get => _recordFromSpotify;
+        set
+        {
+            if (value == _recordFromSpotify) return;
+            if (value && !_loading && ConfirmSpotifyRecording?.Invoke() == false)
+            {
+                _dispatcher.BeginInvoke(() => OnPropertyChanged()); // after the click that turned it on has finished
+                return;
+            }
+            SetProperty(ref _recordFromSpotify, value);
+            OnPropertyChanged(nameof(FormatHint));
+            OnPropertyChanged(nameof(SpotifyMissingNote));
+            OnPropertyChanged(nameof(SourcesSummary));
+            OnPropertyChanged(nameof(SourcesSummarySpoken));
+            PushSettings();
+        }
+    }
+
+    /// <summary>The sidebar's one-line account of how songs are saved, e.g. "MP3 320 kbps · −14 LUFS".</summary>
+    public string SavingSummary =>
+        (SelectedFormat.UsesBitrate() ? AudioEncoder.KbpsLabel(SelectedFormat.ShortName(), Bitrate) : SelectedFormat.ShortName())
+        + (LevelOnSave ? $" · {LevelTarget.Value:0;−0} LUFS" : "");
+
+    /// <summary>Shown over the empty song list: nothing at all yet, or nothing from the selected playlist yet.</summary>
+    public string? EmptyListText =>
+        TotalCount > 0 ? null
+        : Tracks.Count == 0 ? "Songs from your playlists show up here. Add a playlist link on the left to start."
+        : "No songs from this playlist yet. Songify adds them as it checks the playlist.";
+
+    /// <summary>Where songs come from, in the order they're tried: "Spotify → YouTube Music → the video".</summary>
+    public string SourcesSummary => string.Join(" → ", SourceNames());
+    public string SourcesSummarySpoken => "From " + string.Join(", then ", SourceNames());
+
+    private IEnumerable<string> SourceNames()
+    {
+        if (RecordFromSpotify) yield return _service.SpotifyMissing ? "Spotify (not installed)" : "Spotify";
+        yield return "YouTube Music";
+        if (AllowVideoFallback) yield return "the video";
+    }
+
+    public bool HasNoPlaylists => Playlists.Count <= 1; // "All songs" is always there
+    public bool ShowPlaylistInput => IsAddingPlaylist || HasNoPlaylists;
+
+    /// <summary>Asks before Spotify recording is turned on (set by the Settings window); false keeps it off.</summary>
+    public Func<bool>? ConfirmSpotifyRecording { get; set; }
 
     public UpdateViewModel Update { get; }
     /// <param name="exitForUpdate">Closes Songify once the downloaded update has taken over (see UpdateViewModel).</param>
@@ -135,16 +185,22 @@ public sealed partial class MainViewModel : ObservableObject
         SpotifyIdleMinutes = IdleMinuteOptions.MinBy(m => Math.Abs(m - s.SpotifyIdleMinutes));
         Theme = s.Theme;
         CheckForUpdates = s.CheckForUpdates;
-        foreach (var url in s.Playlists) Playlists.Add(url);
+        Playlists.Add(_allSongs);
+        foreach (var url in s.Playlists)
+            Playlists.Add(new PlaylistItem(url, s.PlaylistTitles.GetValueOrDefault(url) ?? PlaylistItem.NameFromUrl(url)));
         _loading = false;
         // A hand-edited target shows as the nearest choice: save at what's shown.
         if (LevelTarget.Value != s.LevelTargetLufs) service.UpdateSettings(x => x.LevelTargetLufs = LevelTarget.Value);
 
         foreach (var track in service.GetTracks()) AddTrack(track);
         TracksView = CollectionViewSource.GetDefaultView(Tracks);
-        TracksView.Filter = o => o is TrackRecord t && Matches(t, Filter);
-        Playlists.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasNoPlaylists));
-        Tracks.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasNoTracks));
+        TracksView.Filter = o => o is TrackRecord t && InSelectedPlaylist(t) && Matches(t, Filter);
+        SelectedPlaylist = _allSongs;
+        Playlists.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasNoPlaylists));
+            OnPropertyChanged(nameof(ShowPlaylistInput));
+        };
 
         // Track changes arrive from worker threads; batch UI refreshes.
         _refreshTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(400), DispatcherPriority.Background, (_, _) => Refresh(), dispatcher);
@@ -153,6 +209,10 @@ public sealed partial class MainViewModel : ObservableObject
 
         service.TrackAdded += t => _dispatcher.BeginInvoke(() => { AddTrack(t); ScheduleRefresh(); });
         service.StatusChanged += text => _dispatcher.BeginInvoke(() => StatusText = text);
+        service.PlaylistTitleChanged += (url, title) => _dispatcher.BeginInvoke(() =>
+        {
+            if (Playlists.FirstOrDefault(p => p.Url == url) is { } playlist) playlist.Name = title;
+        });
         AppLog.Line += line => _dispatcher.BeginInvoke(() =>
         {
             LogLines.Add(line);
@@ -187,11 +247,47 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void RecountNow()
     {
-        TotalCount = Tracks.Count;
+        // The filter tabs count the selected playlist's songs; the status bar's "saved" counts them all.
+        var shown = Tracks.Where(InSelectedPlaylist).ToList();
+        TotalCount = shown.Count;
         SavedCount = Tracks.Count(t => t.Status == TrackStatus.Done);
-        ReviewCount = Tracks.Count(t => Matches(t, TrackFilter.Review));
-        FailedCount = Tracks.Count(t => t.Status == TrackStatus.Failed);
-        PendingCount = Tracks.Count(t => Matches(t, TrackFilter.Pending));
+        ReviewCount = shown.Count(t => Matches(t, TrackFilter.Review));
+        FailedCount = shown.Count(t => Matches(t, TrackFilter.Failed));
+        PendingCount = shown.Count(t => Matches(t, TrackFilter.Pending));
+        OnPropertyChanged(nameof(EmptyListText)); // also depends on whether there are songs at all
+
+        var byPlaylist = Tracks.ToLookup(t => t.PlaylistUrl ?? "", StringComparer.OrdinalIgnoreCase);
+        foreach (var playlist in Playlists)
+            playlist.Details = Describe(playlist.Url is { } url ? [.. byPlaylist[url]] : Tracks);
+    }
+
+    /// <summary>A playlist's song count and the most pressing thing about them, e.g. "42 songs · 2 to check".</summary>
+    private static string Describe(IReadOnlyCollection<TrackRecord> tracks)
+    {
+        if (tracks.Count == 0) return "No songs yet";
+        var pending = tracks.Count(t => Matches(t, TrackFilter.Pending));
+        var failed = tracks.Count(t => Matches(t, TrackFilter.Failed));
+        var review = tracks.Count(t => Matches(t, TrackFilter.Review));
+        var state = tracks.Any(t => t.Status == TrackStatus.Recording) ? "recording"
+            : pending > 0 ? $"{pending} in progress"
+            : failed > 0 ? $"{failed} failed"
+            : review > 0 ? $"{review} to check"
+            : "all saved";
+        return $"{(tracks.Count == 1 ? "1 song" : $"{tracks.Count} songs")} · {state}";
+    }
+
+    private bool InSelectedPlaylist(TrackRecord t) =>
+        SelectedPlaylist?.Url is not { } url || string.Equals(t.PlaylistUrl, url, StringComparison.OrdinalIgnoreCase);
+
+    partial void OnSelectedPlaylistChanged(PlaylistItem? value)
+    {
+        if (value is null)
+        {
+            SelectedPlaylist = _allSongs; // the list cleared its selection
+            return;
+        }
+        RecountNow();
+        TracksView.Refresh();
     }
 
     private static bool Matches(TrackRecord t, TrackFilter filter) => filter switch
@@ -229,7 +325,6 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (!_loading) _service.UpdateSettings(s => s.LevelTargetLufs = value.Value);
     }
-    partial void OnRecordFromSpotifyChanged(bool value) => PushSettings();
     partial void OnSpotifyOnlyWhenIdleChanged(bool value) => PushSettings();
     partial void OnSpotifyIdleMinutesChanged(int value) => PushSettings();
     partial void OnCheckForUpdatesChanged(bool value)
@@ -275,8 +370,19 @@ public sealed partial class MainViewModel : ObservableObject
             s.SpotifyIdleMinutes = SpotifyIdleMinutes;
             s.Theme = Theme;
             s.CheckForUpdates = CheckForUpdates;
-            s.Playlists = [.. Playlists];
+            s.SetPlaylists(Playlists.Select(p => p.Url).OfType<string>());
         });
+    }
+
+    [RelayCommand]
+    private void StartAddingPlaylist() => IsAddingPlaylist = true;
+
+    [RelayCommand]
+    private void CancelAddingPlaylist()
+    {
+        IsAddingPlaylist = false;
+        NewPlaylistUrl = "";
+        PlaylistError = null;
     }
 
     [RelayCommand]
@@ -288,26 +394,45 @@ public sealed partial class MainViewModel : ObservableObject
             PlaylistError = "Paste a YouTube link, like https://www.youtube.com/playlist?list=…";
             return;
         }
-        if (Playlists.Contains(url, StringComparer.OrdinalIgnoreCase))
+        if (Playlists.Any(p => string.Equals(p.Url, url, StringComparison.OrdinalIgnoreCase)))
         {
             PlaylistError = "That playlist is already in the list.";
             return;
         }
-        PlaylistError = null;
-        Playlists.Add(url);
-        NewPlaylistUrl = "";
+        var playlist = new PlaylistItem(url, PlaylistItem.NameFromUrl(url));
+        Playlists.Add(playlist);
+        CancelAddingPlaylist();
+        SelectedPlaylist = playlist; // shows its songs as they're found
         PushSettings();
         _service.CheckNow();
     }
 
     partial void OnNewPlaylistUrlChanged(string value) => PlaylistError = null;
 
-    [RelayCommand]
-    private void RemovePlaylist(string url)
+    // "All songs" isn't a playlist.
+    private static bool IsPlaylist(PlaylistItem? playlist) => playlist?.Url is not null;
+
+    // Its songs stay in the list (under "All songs") and in the save folder.
+    [RelayCommand(CanExecute = nameof(IsPlaylist))]
+    private void RemovePlaylist(PlaylistItem? playlist)
     {
-        Playlists.Remove(url);
+        if (!IsPlaylist(playlist)) return;
+        if (SelectedPlaylist == playlist) SelectedPlaylist = _allSongs;
+        Playlists.Remove(playlist!);
         PushSettings();
     }
+
+    [RelayCommand(CanExecute = nameof(IsPlaylist))]
+    private void OpenPlaylist(PlaylistItem? playlist)
+    {
+        if (playlist?.Url is { } url) Shell.Open(url);
+    }
+
+    /// <summary>Asks the window to show the Settings window.</summary>
+    public event Action? SettingsRequested;
+
+    [RelayCommand]
+    private void OpenSettings() => SettingsRequested?.Invoke();
 
     [RelayCommand]
     private void CheckNow() => _service.CheckNow();

@@ -37,7 +37,7 @@ public sealed class AudioEncoder(ToolManager tools)
     /// <summary>ID3v2.3: v2.4 (ffmpeg's default) isn't read by Windows Explorer and many players.</summary>
     private static readonly string[] Id3v23 = ["-id3v2_version", "3"];
 
-    private static string KbpsLabel(string codec, double kbps) => $"{codec} {Math.Round(kbps)} kbps";
+    public static string KbpsLabel(string codec, double kbps) => $"{codec} {Math.Round(kbps)} kbps";
 
     public static OutputPlan PlanOutput(AudioFormat format, int bitrateKbps, string? sourceCodec, double? sourceKbps)
     {

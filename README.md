@@ -4,12 +4,18 @@ Windows app that watches YouTube playlists and saves each song as an audio file 
 
 For each video in a playlist it:
 
-1. With **Record songs from the Spotify app first** on (the default for new installs), finds the song on Spotify and records it from the Spotify desktop app (see [Spotify recording](#spotify-recording)).
+1. With Spotify recording on (the default for new installs), finds the song on Spotify and records it from the Spotify desktop app (see [Spotify recording](#spotify-recording)).
 2. If Spotify doesn't have the song or can't record it, searches YouTube Music for the official album track (no music-video intros/outros) and checks it against the video's title, artist and length.
 3. Otherwise saves the video's own audio and flags it "Saved – check".
 4. Converts to MP3, AAC, Opus, Ogg Vorbis, FLAC or WAV with ffmpeg, or with **Original** keeps YouTube's audio stream untouched (usually Opus, about 130–160 kbps, saved as `.opus`). Writes title/artist/album tags and cover art to every format except WAV (and the rare Original that isn't Opus, AAC, Vorbis or MP3, saved as `.mka`); the song list's Quality column shows each file's codec and bitrate.
 
 Songify remembers every video it has processed, so a song is never downloaded twice and a restart resumes unfinished work.
+
+## Playlists and settings
+
+The left side lists your playlists by name, each with its number of songs and what's happening to them (for example "42 songs · 2 to check"). Click a playlist to show only its songs, or **All songs** for every song. **Add playlist** takes a YouTube playlist link; remove one with the × on its row, the Delete key or right-click → **Remove playlist** (its songs stay in the list and in the folder). A playlist shows its link until Songify has checked it once and learned its name. A song that's on more than one playlist is saved once and shows under the playlist that found it first.
+
+Below the playlists, a summary shows where songs are saved, in which format, at which loudness and from which sources. **Settings…** changes those, along with the file name pattern, the theme and update checks. Changes are saved as you make them.
 
 ## Checking and editing songs
 
@@ -19,7 +25,7 @@ Editing fixes names, not the recording: if the saved audio is the wrong version,
 
 ## Levelling the volume
 
-New songs are levelled as they're saved (**Level each song's volume as it's saved**, under Saving, on by default). Songify measures the downloaded or recorded audio and applies the change while converting it, so there's no second conversion. With the **Original** format, Opus audio is levelled through its header without converting it; AAC audio (.m4a, which YouTube sends now and then) is saved at its own volume. A song that can't be measured is saved at its own volume and noted in the log. It costs a second or two per song. Songs saved earlier aren't changed: level them with **Level volume…**. Both use the same target.
+New songs are levelled as they're saved (**Level the volume** in **Settings…**, on by default). Songify measures the downloaded or recorded audio and applies the change while converting it, so there's no second conversion. With the **Original** format, Opus audio is levelled through its header without converting it; AAC audio (.m4a, which YouTube sends now and then) is saved at its own volume. A song that can't be measured is saved at its own volume and noted in the log. It costs a second or two per song. Songs saved earlier aren't changed: level them with **Level volume…**. Both use the same target.
 
 **Level volume…** (above the song list) makes the songs in any folder play equally loud, in any player. It measures each song's loudness (EBU R128, with ffmpeg) and turns it up or down to the target you pick: −14 LUFS (like Spotify and YouTube), −16 or −18. A quiet song is turned up only until its peaks reach −1 dBTP, so it never clips; it may then stay a little quieter than the rest.
 
@@ -38,9 +44,9 @@ By default the levelled songs are saved as copies in a separate folder (`<folder
 
 Songify records each song from the Spotify desktop app first (a Free account works), so you get Spotify's album version. Without the Spotify API it finds the song through Deezer (for the recording's ISRC) and MusicBrainz (which links many ISRCs to Spotify), so many songs, especially less popular ones, can't be found; they come from YouTube Music instead, as do all songs if the Spotify app isn't installed (the setting then says so). Spotify Free streams at 160 kbps, about the same as YouTube Music's album audio, and the recording is encoded once more, so it isn't higher quality than a YouTube Music album track.
 
-Spotify recording is on by default for new installs only. If you used an earlier version, turn on **Record songs from the Spotify app first** under **Where songs come from**.
+Spotify recording is on by default for new installs only. If you used an earlier version, turn on **The Spotify app** in **Settings…** under **Where songs come from**. Turning it on asks you to confirm, with the points below.
 
-How a recording works: Songify opens the song in Spotify, records only Spotify's audio (Windows per-app capture), and uses what Spotify reports as playing to cut out ads and anything played after the song. Recordings run in real time, one at a time, so a long playlist takes hours; songs show "Waiting to record" meanwhile. While recording, Songify mutes your PC's sound output (the recording isn't affected); if Songify crashes mid-recording, it unmutes on its next start. With **Only when idle** (on by default), it waits until nobody has used the keyboard or mouse for the chosen time and no other app is playing sound, and drops and later retries a recording if you touch the PC.
+How a recording works: Songify opens the song in Spotify, records only Spotify's audio (Windows per-app capture), and uses what Spotify reports as playing to cut out ads and anything played after the song. Recordings run in real time, one at a time, so a long playlist takes hours; songs show "Waiting to record" meanwhile. While recording, Songify mutes your PC's sound output (the recording isn't affected); if Songify crashes mid-recording, it unmutes on its next start. With **Only while I'm away** (on by default), it waits until nobody has used the keyboard or mouse for the chosen time and no other app is playing sound, and drops and later retries a recording if you touch the PC.
 
 - Keep Spotify's own volume at 100% and don't mute Spotify in the Windows volume mixer: the recording follows them.
 - Turn off Crossfade and Automix in Spotify's Playback settings if your account has them: they blend the song into the next one.
@@ -57,7 +63,7 @@ How a recording works: Songify opens the song in Spotify, records only Spotify's
 
 ### Updates
 
-Songify checks GitHub for a new release twice a day (turn it off under **Updates** in the sidebar). When one is out, a bar offers **Update and restart**: Songify downloads the new `Songify.exe`, lets the songs it's saving finish (new ones wait) and closes; the new version then puts itself in place of the old `Songify.exe` and starts. Your settings, library and queue are kept. Nothing installs without your click. Pre-releases aren't offered, and builds made from source (version `0.0.0-dev`) never update.
+Songify checks GitHub for a new release twice a day (turn it off in **Settings…**). When one is out, a bar offers **Update and restart**: Songify downloads the new `Songify.exe`, lets the songs it's saving finish (new ones wait) and closes; the new version then puts itself in place of the old `Songify.exe` and starts. Your settings, library and queue are kept. Nothing installs without your click. Pre-releases aren't offered, and builds made from source (version `0.0.0-dev`) never update.
 
 The update replaces `Songify.exe` in the folder it runs from, so that folder must be writable (not `Program Files` without admin rights, and not a temporary folder: unzip Songify before running it). Like the first download, updates aren't code-signed: Songify only accepts a download from this repository's GitHub releases, over HTTPS, matching the checksum GitHub lists for it.
 
@@ -111,7 +117,7 @@ A tag with a suffix, like `v0.2.0-beta.1`, is published as a pre-release, so the
 - `src/Songify.Core` – everything but the UI: playlist polling and work queue (`Processing/`), title parsing and match scoring (`Matching/`), yt-dlp and YouTube Music clients (`YouTube/`), ffmpeg encoding, tag editing, file naming and volume levelling (`Audio/`), tool downloads (`Tools/`), self-update from GitHub releases (`Updates/`).
 - `src/Songify.Core/Spotify` – Spotify song lookup (`SpotifyTrackResolver`), the recorder interface, and finding the song in a capture (`RecordingCutter`).
 - `src/Songify.Spotify` – the Windows-only recorder: per-app audio capture (NAudio), the Windows media session (what Spotify reports as playing), output mute and idle detection. Needs Windows 10 version 2004 or later.
-- `src/Songify.App` – WPF window (MVVM via CommunityToolkit.Mvvm). The look comes from [WPF UI](https://github.com/lepoco/wpfui) (Windows 11 Fluent): use its theme brushes (`TextFillColorPrimaryBrush`, `SystemFillColorCriticalBrush`, …) via `DynamicResource` so colors follow the light/dark setting (Appearance → Theme; "Match Windows" by default). App-specific styles are in `App.xaml`.
+- `src/Songify.App` – WPF window (MVVM via CommunityToolkit.Mvvm). The look comes from [WPF UI](https://github.com/lepoco/wpfui) (Windows 11 Fluent): use its theme brushes (`TextFillColorPrimaryBrush`, `SystemFillColorCriticalBrush`, …) via `DynamicResource` so colors follow the light/dark setting (Settings… → Theme; "Match Windows" by default). App-specific styles are in `App.xaml`.
 - `tests/Songify.Tests` – xUnit tests.
 
 ## Notes

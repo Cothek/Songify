@@ -16,6 +16,10 @@ public sealed class AppSettings
     public string FileNameTemplate { get; set; } = "{artist} - {title}";
 
     public List<string> Playlists { get; set; } = [];
+
+    /// <summary>Playlist names by link, as YouTube last reported them; shown instead of the link.</summary>
+    public Dictionary<string, string> PlaylistTitles { get; set; } = [];
+
     public bool MonitoringEnabled { get; set; } = true;
     public int PollIntervalMinutes { get; set; } = 10;
 
@@ -71,6 +75,8 @@ public sealed class AppSettings
     public AppSettings Sanitize()
     {
         var defaults = new AppSettings();
+        Playlists ??= [];
+        PlaylistTitles ??= [];
         if (!Enum.IsDefined(Format)) Format = defaults.Format;
         if (!Enum.IsDefined(Theme)) Theme = defaults.Theme;
         if (SpotifyIdleMinutes < 1) SpotifyIdleMinutes = defaults.SpotifyIdleMinutes;
@@ -78,10 +84,18 @@ public sealed class AppSettings
         return this;
     }
 
+    /// <summary>Sets the playlist links, forgetting the names of playlists that are no longer in the list.</summary>
+    public void SetPlaylists(IEnumerable<string> urls)
+    {
+        Playlists = [.. urls];
+        foreach (var removed in PlaylistTitles.Keys.Except(Playlists).ToList()) PlaylistTitles.Remove(removed);
+    }
+
     public AppSettings Clone()
     {
         var copy = (AppSettings)MemberwiseClone();
         copy.Playlists = [.. Playlists];
+        copy.PlaylistTitles = new(PlaylistTitles);
         return copy;
     }
 }

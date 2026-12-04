@@ -83,6 +83,14 @@
                       Command="{Binding OpenOriginalVideoCommand}"
                       CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
         </ContextMenu>
+
+        <!-- On the playlist list (right-click selects the row first) -->
+        <ContextMenu x:Key="PlaylistMenu">
+            <MenuItem Header="Open on YouTube" Command="{Binding OpenPlaylistCommand}"
+                      CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+            <MenuItem Header="Remove playlist" InputGestureText="Del" Command="{Binding RemovePlaylistCommand}"
+                      CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+        </ContextMenu>
     </Window.Resources>
 
     <Grid>
@@ -98,158 +106,131 @@
 
         <ui:TitleBar Grid.Row="0" Grid.ColumnSpan="2" Title="Songify" />
 
-        <!-- Sidebar: playlists and output settings, on the window backdrop -->
-        <ScrollViewer Grid.Row="1" Grid.Column="0" VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="16,4,16,16">
-                <TextBlock Text="YouTube playlists" Style="{StaticResource SectionHeading}" />
-                <TextBlock Text="Playlist link" Style="{StaticResource FieldLabel}" />
+        <!-- Sidebar: the playlists, and a summary of where and how songs are saved (changed in Settings) -->
+        <Grid Grid.Row="1" Grid.Column="0" Margin="16,4,16,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <ScrollViewer x:Name="PlaylistPanel" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="Playlists" Style="{StaticResource SectionHeading}" />
+                    <ListBox x:Name="PlaylistList" ItemsSource="{Binding Playlists}" SelectedItem="{Binding SelectedPlaylist}"
+                             ItemContainerStyle="{StaticResource NavItem}" ContextMenu="{StaticResource PlaylistMenu}"
+                             PreviewKeyDown="PlaylistList_PreviewKeyDown"
+                             AutomationProperties.Name="Playlists"
+                             AutomationProperties.HelpText="Shows the selected playlist's songs. Delete removes the selected playlist.">
+                        <!-- No scroller of its own: the sidebar scrolls, and a nested one would swallow the mouse wheel -->
+                        <ListBox.Template>
+                            <ControlTemplate TargetType="ListBox">
+                                <ItemsPresenter />
+                            </ControlTemplate>
+                        </ListBox.Template>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type local:PlaylistItem}">
+                                <Grid ToolTip="{Binding Url}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Details}" TextTrimming="CharacterEllipsis"
+                                                   FontSize="{StaticResource FontSmall}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <!-- Mouse only: the keyboard uses Delete or the context menu -->
+                                    <ui:Button x:Name="RemoveButton" Grid.Column="1" Appearance="Transparent" Padding="6"
+                                               Margin="8,0,0,0" Icon="{ui:SymbolIcon Dismiss16}" Visibility="Hidden"
+                                               Focusable="False" ToolTip="Remove playlist" AutomationProperties.Name="Remove playlist"
+                                               Command="{Binding DataContext.RemovePlaylistCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                               CommandParameter="{Binding}" />
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding CanRemove}" Value="True" />
+                                            <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="RemoveButton" Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <ui:Button x:Name="AddPlaylistButton" Content="Add playlist" Icon="{ui:SymbolIcon Add16}" Appearance="Transparent" Margin="0,4,0,0"
+                               Command="{Binding StartAddingPlaylistCommand}">
+                        <ui:Button.Style>
+                            <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding ShowPlaylistInput}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ui:Button.Style>
+                    </ui:Button>
+
+                    <StackPanel Margin="0,8,0,0" IsVisibleChanged="PlaylistInputPanel_IsVisibleChanged"
+                                Visibility="{Binding ShowPlaylistInput, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="Playlist link" Style="{StaticResource FieldLabel}" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBox x:Name="PlaylistInput" PlaceholderText="https://www.youtube.com/playlist?list=…"
+                                        Text="{Binding NewPlaylistUrl, UpdateSourceTrigger=PropertyChanged}"
+                                        AutomationProperties.Name="Playlist link"
+                                        PreviewKeyDown="PlaylistInput_PreviewKeyDown">
+                                <ui:TextBox.InputBindings>
+                                    <KeyBinding Key="Enter" Command="{Binding AddPlaylistCommand}" />
+                                </ui:TextBox.InputBindings>
+                            </ui:TextBox>
+                            <ui:Button Grid.Column="1" Content="Add" Margin="8,0,0,0" Appearance="Primary"
+                                       VerticalAlignment="Stretch" Command="{Binding AddPlaylistCommand}" />
+                        </Grid>
+                        <TextBlock Text="{Binding PlaylistError}" Style="{StaticResource FieldError}" />
+                        <TextBlock Text="Public and unlisted playlists work." Style="{StaticResource Hint}" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <CheckBox Content="Check every" IsChecked="{Binding MonitoringEnabled}" MinWidth="0" />
+                        <ComboBox Margin="4,0,0,0" MinWidth="110" VerticalAlignment="Center"
+                                  ItemsSource="{Binding PollIntervals}" SelectedItem="{Binding PollIntervalMinutes}"
+                                  IsEnabled="{Binding MonitoringEnabled}"
+                                  ItemTemplate="{StaticResource MinutesItem}"
+                                  AutomationProperties.Name="Check interval in minutes" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Where and how songs are saved: the settings that change what lands in the folder -->
+            <ui:Card Grid.Row="1" Margin="0,12,0,0" Padding="12,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <ui:TextBox x:Name="PlaylistInput" PlaceholderText="https://www.youtube.com/playlist?list=…"
-                                Text="{Binding NewPlaylistUrl, UpdateSourceTrigger=PropertyChanged}"
-                                AutomationProperties.Name="Playlist link">
-                        <ui:TextBox.InputBindings>
-                            <KeyBinding Key="Enter" Command="{Binding AddPlaylistCommand}" />
-                        </ui:TextBox.InputBindings>
-                    </ui:TextBox>
-                    <ui:Button Grid.Column="1" Content="Add" Margin="8,0,0,0" Appearance="Primary"
-                               VerticalAlignment="Stretch" Command="{Binding AddPlaylistCommand}" />
-                </Grid>
-                <TextBlock Text="{Binding PlaylistError}" Style="{StaticResource FieldError}" />
-
-                <TextBlock Text="No playlists yet. Public and unlisted playlists work."
-                           Style="{StaticResource Hint}"
-                           Visibility="{Binding HasNoPlaylists, Converter={StaticResource BoolToVisibility}}" />
-                <ItemsControl ItemsSource="{Binding Playlists}" Margin="0,8,0,0">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Grid Margin="0,0,0,4">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="{Binding}" Style="{StaticResource CellMuted}"
-                                           FontSize="{StaticResource FontSmall}" />
-                                <ui:Button Grid.Column="1" Content="Remove" Appearance="Transparent"
-                                           Padding="8,3" FontSize="{StaticResource FontSmall}"
-                                           AutomationProperties.Name="Remove playlist"
-                                           Command="{Binding DataContext.RemovePlaylistCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                           CommandParameter="{Binding}" />
-                            </Grid>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-
-                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                    <CheckBox Content="Check every" IsChecked="{Binding MonitoringEnabled}" MinWidth="0" />
-                    <ComboBox Margin="4,0,0,0" MinWidth="110" VerticalAlignment="Center"
-                              ItemsSource="{Binding PollIntervals}" SelectedItem="{Binding PollIntervalMinutes}"
-                              IsEnabled="{Binding MonitoringEnabled}"
-                              AutomationProperties.Name="Check interval in minutes">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding StringFormat={}{0} min}" />
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                </StackPanel>
-
-                <TextBlock Text="Saving" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
-
-                <TextBlock Text="Save to folder" Style="{StaticResource FieldLabel}" />
-                <Grid>
-                    <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <ui:TextBox Text="{Binding OutputFolder}" AutomationProperties.Name="Save to folder" />
-                    <ui:Button Grid.Column="1" Content="Browse…" Margin="8,0,0,0" VerticalAlignment="Stretch"
-                               Command="{Binding BrowseFolderCommand}" />
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ui:SymbolIcon Symbol="Folder20" VerticalAlignment="Top" Margin="0,1,10,0"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="{Binding OutputFolder}" TextTrimming="CharacterEllipsis" ToolTip="{Binding OutputFolder}" />
+                        <TextBlock Text="{Binding SavingSummary}" Style="{StaticResource Hint}" Margin="0,2,0,0" />
+                        <TextBlock Text="{Binding SourcesSummary}" Style="{StaticResource Hint}" Margin="0,2,0,0"
+                                   AutomationProperties.Name="{Binding SourcesSummarySpoken}" />
+                    </StackPanel>
+                    <ui:Button Grid.Row="1" Grid.Column="1" Content="Settings…" Icon="{ui:SymbolIcon Settings16}"
+                               HorizontalAlignment="Right" Margin="0,8,0,0" Command="{Binding OpenSettingsCommand}" />
                 </Grid>
-                <TextBlock Text="{Binding OutputFolderError}" Style="{StaticResource FieldError}" />
-
-                <TextBlock Text="Format" Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
-                <ComboBox ItemsSource="{Binding Formats}" DisplayMemberPath="Label"
-                          SelectedValuePath="Value" SelectedValue="{Binding SelectedFormat}"
-                          AutomationProperties.Name="Format" AutomationProperties.HelpText="{Binding FormatHint}" />
-
-                <TextBlock Text="Bitrate" Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
-                <!-- Fixed height so swapping the box for the note doesn't move the fields below -->
-                <Grid MinHeight="34">
-                    <ComboBox ItemsSource="{Binding Bitrates}" SelectedItem="{Binding Bitrate}"
-                              Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVisibility}}"
-                              AutomationProperties.Name="Bitrate">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding StringFormat={}{0} kbps}" />
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                    <!-- Shown instead of the box when the format has no bitrate to pick -->
-                    <TextBlock Text="{Binding BitrateNote}" Style="{StaticResource HideWhenEmpty}" VerticalAlignment="Center"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                </Grid>
-                <TextBlock Style="{StaticResource Hint}" Text="{Binding FormatHint}" />
-
-                <TextBlock Text="File name" Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
-                <ui:TextBox Text="{Binding FileNameTemplate}" AutomationProperties.Name="File name pattern" />
-                <TextBlock Style="{StaticResource Hint}" Text="Use {artist}, {title}, {album}, {year} or {id}." />
-
-                <CheckBox Margin="0,12,0,0" IsChecked="{Binding LevelOnSave}">
-                    <TextBlock TextWrapping="Wrap" Text="Level each song's volume as it's saved" />
-                </CheckBox>
-                <TextBlock Text="Target loudness" Style="{StaticResource FieldLabel}" Margin="0,8,0,4" />
-                <ComboBox ItemsSource="{Binding LevelTargets}" DisplayMemberPath="Label"
-                          SelectedItem="{Binding LevelTarget}" IsEnabled="{Binding LevelOnSave}"
-                          AutomationProperties.Name="Target loudness" />
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Turns each song up or down so they all play about equally loud, in any player. Quiet songs are turned up only as far as their peaks allow. With Original, Opus is levelled without converting it; AAC is saved at its own volume." />
-
-                <!-- Sources, in the order they're tried -->
-                <TextBlock Text="Where songs come from" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
-                <CheckBox IsChecked="{Binding RecordFromSpotify}">
-                    <TextBlock TextWrapping="Wrap" Text="Record songs from the Spotify app first" />
-                </CheckBox>
-                <TextBlock Text="{Binding SpotifyMissingNote}" Style="{StaticResource FieldError}" />
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Plays each song in the Spotify desktop app in real time and mutes your PC's sound while it records. Keep Spotify's own volume at 100%, and Crossfade and Automix off if your account has them. Recording breaks Spotify's terms and could get the account banned, so use a separate free account." />
-                <StackPanel Orientation="Horizontal" Margin="0,8,0,0" IsEnabled="{Binding RecordFromSpotify}">
-                    <CheckBox Content="Only when idle for" IsChecked="{Binding SpotifyOnlyWhenIdle}" MinWidth="0" />
-                    <ComboBox Margin="4,0,0,0" MinWidth="110" VerticalAlignment="Center"
-                              ItemsSource="{Binding IdleMinuteOptions}" SelectedItem="{Binding SpotifyIdleMinutes}"
-                              IsEnabled="{Binding SpotifyOnlyWhenIdle}"
-                              AutomationProperties.Name="Idle time in minutes before recording">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding StringFormat={}{0} min}" />
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                </StackPanel>
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Idle means no keyboard or mouse use and no other app playing sound. Touching the PC stops the recording; it's retried later." />
-
-                <TextBlock Style="{StaticResource Hint}" Margin="0,16,0,0"
-                           Text="Other songs come from YouTube Music's album version." />
-                <CheckBox Margin="0,8,0,0" IsChecked="{Binding AllowVideoFallback}">
-                    <TextBlock TextWrapping="Wrap" Text="If YouTube Music doesn't have the song, save the video's audio (flagged for you to check)" />
-                </CheckBox>
-
-                <TextBlock Text="Appearance" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
-                <TextBlock Text="Theme" Style="{StaticResource FieldLabel}" />
-                <ComboBox ItemsSource="{Binding ThemeOptions}" DisplayMemberPath="Label"
-                          SelectedValuePath="Value" SelectedValue="{Binding Theme}"
-                          AutomationProperties.Name="Theme" />
-
-                <TextBlock Text="Updates" Style="{StaticResource SectionHeading}" Margin="0,24,0,8" />
-                <CheckBox Content="Check for new versions" IsChecked="{Binding CheckForUpdates}"
-                          IsEnabled="{Binding Update.IsReleaseBuild}" />
-                <TextBlock Style="{StaticResource Hint}" Text="{Binding Update.VersionText}" />
-            </StackPanel>
-        </ScrollViewer>
+            </ui:Card>
+        </Grid>
 
         <!-- Main: track list on a raised layer -->
         <Border Grid.Row="1" Grid.Column="1" Background="{DynamicResource LayerFillColorDefaultBrush}"
@@ -415,9 +396,8 @@
 
                 <TextBlock Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="360"
-                           IsHitTestVisible="False"
-                           Visibility="{Binding HasNoTracks, Converter={StaticResource BoolToVisibility}}"
-                           Text="Songs from your playlists show up here. Add a playlist link on the left to start." />
+                           IsHitTestVisible="False" Style="{StaticResource HideWhenEmpty}"
+                           Text="{Binding EmptyListText}" />
 
                 <!-- Activity log -->
                 <Expander Grid.Row="2" Header="Activity log" Margin="0,8,0,0">

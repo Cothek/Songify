@@ -50,6 +50,8 @@ public sealed class SongifyService : IAsyncDisposable
 
     public event Action<TrackRecord>? TrackAdded;
     public event Action<string>? StatusChanged;
+    /// <summary>A playlist's name was found or changed: its link and the new name.</summary>
+    public event Action<string, string>? PlaylistTitleChanged;
 
     public AppSettings Settings => _settings;
     public AppUpdater Updater { get; }
@@ -289,6 +291,7 @@ public sealed class SongifyService : IAsyncDisposable
             try
             {
                 var info = await _ytDlp.GetPlaylistAsync(url, ct);
+                RememberTitle(url, info.Title);
                 foreach (var entry in info.Entries)
                     if (TryAdd(entry, url)) added++;
             }
@@ -300,6 +303,20 @@ public sealed class SongifyService : IAsyncDisposable
         }
         if (added > 0) AppLog.Info($"Found {added} new video(s)");
         Report($"Last checked {DateTime.Now:t}");
+    }
+
+    /// <summary>Saves a playlist's name when YouTube reports a new one, unless the playlist was removed meanwhile.</summary>
+    internal void RememberTitle(string url, string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title) || _settings.PlaylistTitles.GetValueOrDefault(url) == title) return;
+        var kept = false;
+        UpdateSettings(s =>
+        {
+            if (!s.Playlists.Contains(url)) return;
+            s.PlaylistTitles[url] = title;
+            kept = true;
+        });
+        if (kept) PlaylistTitleChanged?.Invoke(url, title);
     }
 
     private bool TryAdd(VideoEntry entry, string playlistUrl)
