@@ -18,6 +18,24 @@ public sealed partial class LevelFileItem(string path, string relativePath) : Ob
     public string Path { get; } = path;
     public string RelativePath { get; } = relativePath;
 
+    /// <summary>The file's size and time when it was listed or last measured.</summary>
+    private (long Length, DateTime WrittenUtc)? _scannedAs = Stamp(path);
+
+    /// <summary>Remembers the file as it is now: call before measuring it.</summary>
+    public void RememberAsScanned() => _scannedAs = Stamp(Path);
+
+    /// <summary>
+    /// Throws if the file has changed since it was scanned (e.g. Redo saved the song again under the same name): its
+    /// measurement, or a levelled copy made from it, belongs to the old file.
+    /// </summary>
+    public void EnsureUnchangedSinceScan()
+    {
+        if (Stamp(Path) != _scannedAs) throw new InvalidOperationException("It has changed since the scan. Scan again.");
+    }
+
+    private static (long, DateTime)? Stamp(string path) =>
+        new FileInfo(path) is { Exists: true } info ? (info.Length, info.LastWriteTimeUtc) : null;
+
     [ObservableProperty] private bool _isSelected = true;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(LoudnessText), nameof(MethodText), nameof(MethodHint))]
     private LevelAnalysis? _analysis;
@@ -394,6 +412,7 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
     private async Task MeasureAsync(VolumeLeveller leveller, LevelFileItem file, CancellationToken ct)
     {
         file.State = LevelFileState.Measuring;
+        file.RememberAsScanned();
         try
         {
             file.Analysis = await leveller.AnalyzeAsync(file.Path, ct);
@@ -448,6 +467,7 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
         await RunAsync(files, SaveCopies ? "Saving levelled copies" : "Levelling", async (leveller, file, ct) =>
         {
             var copies = SaveCopies;
+            file.EnsureUnchangedSinceScan();
             await leveller.LevelAsync(file.Path, copies ? CopyPath(file) : null, file.Analysis!, file.PlannedGain, Recycle, ct);
             if (copies)
             {
@@ -480,6 +500,7 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
             return;
         await RunAsync(files, "Replacing", async (leveller, file, ct) =>
         {
+            file.EnsureUnchangedSinceScan();
             await VolumeLeveller.ReplaceWithCopyAsync(file.Path, CopyPath(file), Recycle);
             file.HasCopy = false;
             await MeasureAsync(leveller, file, CancellationToken.None); // as after levelling in place

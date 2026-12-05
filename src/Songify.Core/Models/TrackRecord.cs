@@ -45,7 +45,7 @@ public sealed class TrackRecord : INotifyPropertyChanged
     private TrackSource _source;
     private string? _artist, _title, _album, _matchedVideoId, _note, _filePath, _quality;
     private double? _matchScore;
-    private bool _needsReview;
+    private bool _needsReview, _skipSpotify;
 
     public TrackStatus Status { get => _status; set => Set(ref _status, value); }
     public TrackSource Source { get => _source; set => Set(ref _source, value); }
@@ -64,6 +64,10 @@ public sealed class TrackRecord : INotifyPropertyChanged
 
     /// <summary>Codec and bitrate of the saved file, e.g. "Opus 129 kbps (original)" or "MP3 320 kbps".</summary>
     public string? Quality { get => _quality; set => Set(ref _quality, value); }
+
+    /// <summary>Set by "Redo from YouTube Music": the song isn't recorded from Spotify, also after a restart or "Try again".</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] // most songs never have it
+    public bool SkipSpotify { get => _skipSpotify; set => Set(ref _skipSpotify, value); }
 
     [JsonIgnore]
     public bool IsInProgress => Status is TrackStatus.Matching or TrackStatus.Downloading or TrackStatus.Encoding
@@ -96,13 +100,33 @@ public sealed class TrackRecord : INotifyPropertyChanged
         lock (_claimLock)
         {
             if (Status != TrackStatus.Failed) return false;
-            Source = TrackSource.None;
-            Artist = Title = Album = MatchedVideoId = Note = FilePath = Quality = null;
-            MatchScore = null;
-            NeedsReview = false;
-            Status = TrackStatus.Queued;
+            Requeue();
             return true;
         }
+    }
+
+    /// <summary>
+    /// Atomically clears a saved or failed track's results and re-queues it, from YouTube only if
+    /// <paramref name="skipSpotify"/>. False while it's queued or being worked on. The caller deals with the saved file.
+    /// </summary>
+    public bool TryResetForRedo(bool skipSpotify)
+    {
+        lock (_claimLock)
+        {
+            if (Status is not (TrackStatus.Done or TrackStatus.Failed)) return false;
+            SkipSpotify = skipSpotify;
+            Requeue();
+            return true;
+        }
+    }
+
+    private void Requeue()
+    {
+        Source = TrackSource.None;
+        Artist = Title = Album = MatchedVideoId = Note = FilePath = Quality = null;
+        MatchScore = null;
+        NeedsReview = false;
+        Status = TrackStatus.Queued;
     }
 
     /// <summary>The user has checked the saved song: it leaves "To check", and the note on why it was flagged goes.</summary>

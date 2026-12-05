@@ -170,6 +170,21 @@ public sealed class SongifyService : IAsyncDisposable
         if (track.TryResetForRetry()) Enqueue(track);
     }
 
+    /// <summary>
+    /// Saves a saved or failed song again. Its file goes first, through <paramref name="recycle"/> (to the Recycle Bin),
+    /// so the new one takes its name rather than "(2)". With <paramref name="skipSpotify"/> the song comes from YouTube
+    /// Music (else the video's audio), not Spotify. False, and nothing changes, if the song is queued or being worked on.
+    /// </summary>
+    /// <exception cref="IOException">From <paramref name="recycle"/>: the file is still there, and the song is unchanged.</exception>
+    public bool Redo(TrackRecord track, bool skipSpotify, Action<string> recycle)
+    {
+        if (track.Status is not (TrackStatus.Done or TrackStatus.Failed)) return false;
+        if (track.FilePath is { } path && File.Exists(path)) recycle(path);
+        if (!track.TryResetForRedo(skipSpotify)) return false;
+        Enqueue(track);
+        return true;
+    }
+
     /// <summary>Reads a saved song's tags from its file.</summary>
     public Task<FileTags> ReadTagsAsync(TrackRecord track)
     {

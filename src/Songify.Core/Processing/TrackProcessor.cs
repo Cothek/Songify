@@ -323,7 +323,7 @@ public sealed class TrackProcessor(
         {
             whyNotSpotify = afterRecording.WhyNotSpotify;
         }
-        else if (settings.RecordFromSpotify && spotifyRecorder is not null)
+        else if (settings.RecordFromSpotify && spotifyRecorder is not null && !track.SkipSpotify)
         {
             if (!spotifyRecorder.IsInstalled)
             {

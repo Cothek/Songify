@@ -23,6 +23,8 @@ Songs saved from the video's audio or from a lower-confidence match are listed u
 
 Editing fixes names, not the recording: if the saved audio is the wrong version, editing won't change that.
 
+To save songs again, select them (Ctrl- or Shift-click for several) and right-click → **Redo…**: their files go to the Recycle Bin and the songs are saved again from the start, as if new. Redo fixes a bad recording (an ad, a cut-off ending), but Spotify will usually find the same track again. If that track is the wrong one, use **Redo from YouTube Music…** (there while Spotify recording is on), which skips Spotify for those songs (falling back to the video's audio as usual); a later **Redo** goes back to Spotify. Close the songs in your music player first: a file that's open stays, and its song isn't redone. If the **Level volume** window has scanned a song that's redone since, levelling or replacing it says to scan again.
+
 ## Levelling the volume
 
 New songs are levelled as they're saved (**Level the volume** in **Settings**, on by default). Songify measures the downloaded or recorded audio and applies the change while converting it, so there's no second conversion. With the **Original** format, Opus audio is levelled through its header without converting it; AAC audio (.m4a, which YouTube sends now and then) is saved at its own volume. A song that can't be measured is saved at its own volume and noted in the log. It costs a second or two per song. Songs saved earlier aren't changed: level them with **Level volume…**. Both use the same target.
