@@ -1,7 +1,12 @@
-﻿using System.Windows.Controls;
+﻿using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using Songify.Core.Models;
 using Wpf.Ui.Controls;
+using MessageBox = System.Windows.MessageBox;
+using MessageBoxButton = System.Windows.MessageBoxButton;
+using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace Songify.App;
 
@@ -14,6 +19,11 @@ public partial class MainWindow : FluentWindow
         viewModel.EditRequested += editor => new EditSongWindow(editor) { Owner = this }.ShowDialog();
         viewModel.LevelVolumeRequested += ShowLevelVolume;
         viewModel.SettingsRequested += () => new SettingsWindow(viewModel) { Owner = this }.ShowDialog();
+        viewModel.Confirm = question =>
+            MessageBox.Show(this, question, "Redo songs", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
+        viewModel.ShowProblem = message => MessageBox.Show(this, message, "Redo songs", MessageBoxButton.OK, MessageBoxImage.Warning);
+        var handle = new WindowInteropHelper(this).EnsureHandle();
+        viewModel.Recycle = path => RecycleBin.Send(path, handle);
         Closing += StopLevellingFirst;
         viewModel.Update.PropertyChanged += OnUpdateChanged;
         viewModel.Playlists.CollectionChanged += OnPlaylistsChanged;

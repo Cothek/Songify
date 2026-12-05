@@ -72,6 +72,8 @@
                       CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
             <MenuItem Header="Mark as checked" Command="{Binding MarkCheckedCommand}" />
             <MenuItem Header="Try again" Command="{Binding RetrySelectedCommand}" />
+            <MenuItem Header="Redo…" Command="{Binding RedoCommand}" />
+            <MenuItem Header="Redo from YouTube Music…" Command="{Binding RedoFromYouTubeMusicCommand}" />
             <MenuItem Header="Show file in folder"
                       Command="{Binding ShowInFolderCommand}"
                       CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />

@@ -230,6 +230,19 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task A_song_redone_from_youtube_music_skips_spotify_without_a_note_about_it()
+    {
+        _web.Respond = SpotifyHas; // Spotify has it, but the user chose YouTube Music
+        var track = NewTrack();
+        track.SkipSpotify = true;
+
+        Assert.Null(await Processor(new FakeRecorder(() => null)).ProcessAsync(track, Settings, CancellationToken.None));
+
+        Assert.Equal(["music.youtube.com"], _web.Hosts);
+        Assert.Equal("No YouTube Music results. Saving the video's audio is turned off.", track.Note);
+    }
+
+    [Fact]
     public async Task Without_the_spotify_app_songs_come_from_youtube_music_without_a_lookup()
     {
         var track = NewTrack();
