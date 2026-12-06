@@ -65,34 +65,26 @@ public class SettingsTests
     }
 
     [Fact]
-    public async Task A_playlist_name_is_remembered_only_while_the_playlist_is_kept()
+    public Task A_playlist_name_is_remembered_only_while_the_playlist_is_kept()
     {
-        var dir = Directory.CreateTempSubdirectory("songify-titles-");
-        try
-        {
-            var paths = new AppPaths(Path.Combine(dir.FullName, "data"), Path.Combine(dir.FullName, "local"));
-            Directory.CreateDirectory(paths.DataDir);
-            JsonFile.Save(paths.SettingsFile, new AppSettings { Playlists = ["kept"] });
-            var renamed = new List<(string, string)>();
-            await using (var service = new SongifyService(paths))
+        var renamed = new List<(string, string)>();
+        return TempService.RunAsync("titles",
+            paths => JsonFile.Save(paths.SettingsFile, new AppSettings { Playlists = ["kept"] }),
+            service =>
             {
                 service.PlaylistTitleChanged += (url, title) => renamed.Add((url, title));
                 service.RememberTitle("kept", "Chill mix");
                 service.RememberTitle("kept", "Chill mix"); // unchanged: no second event
                 service.RememberTitle("removed", "Old list"); // removed while it was being checked
-            }
-
-            Assert.Equal([("kept", "Chill mix")], renamed);
-            var saved = JsonFile.Load<AppSettings>(paths.SettingsFile)!;
-            Assert.Equal("Chill mix", saved.PlaylistTitles["kept"]);
-            Assert.False(saved.PlaylistTitles.ContainsKey("removed"));
-        }
-        finally
-        {
-            // The service points the shared log at this folder; another test may still be writing to it.
-            AppLog.FilePath = null;
-            try { dir.Delete(recursive: true); } catch (IOException) { }
-        }
+                return Task.CompletedTask;
+            },
+            paths =>
+            {
+                Assert.Equal([("kept", "Chill mix")], renamed);
+                var saved = JsonFile.Load<AppSettings>(paths.SettingsFile)!;
+                Assert.Equal("Chill mix", saved.PlaylistTitles["kept"]);
+                Assert.False(saved.PlaylistTitles.ContainsKey("removed"));
+            });
     }
 
     [Theory]

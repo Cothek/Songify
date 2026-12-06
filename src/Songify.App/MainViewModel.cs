@@ -81,7 +81,8 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private int _reviewCount;
     [ObservableProperty] private int _failedCount;
     [ObservableProperty] private int _pendingCount;
-    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(RetrySelectedCommand), nameof(MarkCheckedCommand))]
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(RetrySelectedCommand), nameof(MarkCheckedCommand), nameof(RedoCommand), nameof(RedoFromYouTubeMusicCommand))]
     private IReadOnlyList<TrackRecord> _selectedTracks = [];
 
     public bool ShowBitrate => SelectedFormat.UsesBitrate();
@@ -121,6 +122,7 @@ public sealed partial class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(SpotifyMissingNote));
             OnPropertyChanged(nameof(SourcesSummary));
             OnPropertyChanged(nameof(SourcesSummarySpoken));
+            RedoFromYouTubeMusicCommand.NotifyCanExecuteChanged();
             PushSettings();
         }
     }
@@ -242,6 +244,8 @@ public sealed partial class MainViewModel : ObservableObject
         if (Filter != TrackFilter.All) TracksView.Refresh();
         RetrySelectedCommand.NotifyCanExecuteChanged();
         MarkCheckedCommand.NotifyCanExecuteChanged();
+        RedoCommand.NotifyCanExecuteChanged();
+        RedoFromYouTubeMusicCommand.NotifyCanExecuteChanged();
         EditSongCommand.NotifyCanExecuteChanged();
     }
 
@@ -455,13 +459,64 @@ public sealed partial class MainViewModel : ObservableObject
         Shell.Open(OutputFolder);
     }
 
-    // Failed only: re-running a saved track would leave its old file behind as a "(2)" duplicate.
+    // Failed only: saved songs use Redo, which moves the old file out of the way first.
     private bool CanRetrySelected() => SelectedTracks.Any(t => t.Status == TrackStatus.Failed);
 
     [RelayCommand(CanExecute = nameof(CanRetrySelected))]
     private void RetrySelected()
     {
         foreach (var track in SelectedTracks) _service.Retry(track);
+    }
+
+    /// <summary>Asks before songs are redone (set by the window); anything but true cancels.</summary>
+    public Func<string, bool>? Confirm { get; set; }
+
+    /// <summary>Moves a redone song's file to the Recycle Bin (the window sets it, to own any prompt Windows shows).</summary>
+    public Action<string> Recycle { get; set; } = path => RecycleBin.Send(path, IntPtr.Zero);
+
+    /// <summary>Tells the user why some songs weren't redone (set by the window).</summary>
+    public Action<string>? ShowProblem { get; set; }
+
+    private static bool CanRedo(TrackRecord track) => track.Status is TrackStatus.Done or TrackStatus.Failed;
+    private bool CanRedoSelected() => SelectedTracks.Any(CanRedo);
+
+    [RelayCommand(CanExecute = nameof(CanRedoSelected))]
+    private void Redo() => RedoSelected(skipSpotify: false);
+
+    // Without Spotify recording, Redo already takes songs from YouTube Music.
+    private bool CanRedoFromYouTubeMusic() => RecordFromSpotify && CanRedoSelected();
+
+    [RelayCommand(CanExecute = nameof(CanRedoFromYouTubeMusic))]
+    private void RedoFromYouTubeMusic() => RedoSelected(skipSpotify: true);
+
+    /// <summary>Saves the selected saved or failed songs again; their files go to the Recycle Bin first.</summary>
+    private void RedoSelected(bool skipSpotify)
+    {
+        var tracks = SelectedTracks.Where(CanRedo).ToList();
+        if (tracks.Count == 0) return;
+        var songs = tracks.Count == 1 ? $"\"{tracks[0].DisplayTitle}\"" : $"{tracks.Count} songs";
+        var files = tracks.Any(t => t.FilePath is not null) ? " Saved files go to the Recycle Bin, and" : "";
+        var question = skipSpotify
+            ? $"Redo {songs} from YouTube Music?{files} Songify downloads the songs again from YouTube Music"
+              + $"{(AllowVideoFallback ? ", or from the video if YouTube Music doesn't have them" : "")}. "
+              + "They aren't recorded from Spotify, unless you choose Redo for them later."
+            : $"Redo {songs}?{files} Songify saves the songs again"
+              + (RecordFromSpotify ? ", recording from Spotify where it can (in real time, one song at a time)." : ".");
+        if (Confirm?.Invoke(question) != true) return;
+
+        var notRedone = new List<string>();
+        foreach (var track in tracks)
+        {
+            var title = track.DisplayTitle; // a redo clears it
+            try { _service.Redo(track, skipSpotify, Recycle); }
+            catch (IOException) { notRedone.Add(title); }
+        }
+        if (notRedone.Count == 0) return;
+        var names = string.Join("\n", notRedone.Take(5)) + (notRedone.Count > 5 ? $"\n…and {notRedone.Count - 5} more" : "");
+        var one = notRedone.Count == 1;
+        ShowProblem?.Invoke((one ? "This song wasn't redone" : $"These {notRedone.Count} songs weren't redone")
+                            + $", because Songify couldn't move {(one ? "its file" : "their files")} to the Recycle Bin:"
+                            + $"\n\n{names}\n\nClose {(one ? "it" : "them")} in any app that has {(one ? "it" : "them")} open, and try again.");
     }
 
     /// <summary>Asks the window to show the "Level volume" window.</summary>

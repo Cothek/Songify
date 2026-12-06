@@ -511,34 +511,28 @@ public sealed class UpdateFileTests : IDisposable
     }
 }
 
-public sealed class UpdateHoldTests : IDisposable
+public sealed class UpdateHoldTests
 {
-    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("songify-hold-");
-
-    public void Dispose() => _dir.Delete(recursive: true);
-
     [Fact]
-    public async Task Waits_until_no_song_is_being_saved()
-    {
-        var paths = new AppPaths(Path.Combine(_dir.FullName, "data"), Path.Combine(_dir.FullName, "local"));
-        Directory.CreateDirectory(paths.DataDir);
-        JsonFile.Save(paths.LibraryFile, new List<TrackRecord>
+    public Task Waits_until_no_song_is_being_saved() => TempService.RunAsync("hold",
+        paths => JsonFile.Save(paths.LibraryFile, new List<TrackRecord>
         {
             new() { VideoId = "a", OriginalTitle = "a", Status = TrackStatus.Done },
             new() { VideoId = "b", OriginalTitle = "b" },
+        }),
+        async service =>
+        {
+            var busy = service.GetTracks().Single(t => t.VideoId == "b");
+            busy.Status = TrackStatus.Downloading;
+            var reported = new List<int>();
+
+            var wait = service.HoldAndWaitUntilIdleAsync(new Progress<int>(n => { lock (reported) reported.Add(n); }), default);
+            await Task.Delay(700);
+            Assert.False(wait.IsCompleted);
+
+            busy.Status = TrackStatus.WaitingToRecord; // waiting for the PC to be idle doesn't hold up an update
+            await wait.WaitAsync(TimeSpan.FromSeconds(5));
+            lock (reported) Assert.Contains(1, reported);
+            service.ResumeWork();
         });
-        await using var service = new SongifyService(paths);
-        var busy = service.GetTracks().Single(t => t.VideoId == "b");
-        busy.Status = TrackStatus.Downloading;
-        var reported = new List<int>();
-
-        var wait = service.HoldAndWaitUntilIdleAsync(new Progress<int>(n => { lock (reported) reported.Add(n); }), default);
-        await Task.Delay(700);
-        Assert.False(wait.IsCompleted);
-
-        busy.Status = TrackStatus.WaitingToRecord; // waiting for the PC to be idle doesn't hold up an update
-        await wait.WaitAsync(TimeSpan.FromSeconds(5));
-        lock (reported) Assert.Contains(1, reported);
-        service.ResumeWork();
-    }
 }
