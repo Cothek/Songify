@@ -20,14 +20,15 @@ public static class AppLog
         var line = $"{DateTime.Now:HH:mm:ss} {level,-5} {message}";
         lock (Gate)
         {
-            if (FilePath is not null)
+            // Read once: FilePath is set without the lock (tests point it at a temp folder and back to null).
+            if (FilePath is { } path)
             {
                 try
                 {
                     var text = $"{DateTime.Now:yyyy-MM-dd} {line}{Environment.NewLine}";
                     if (ex is not null) text += ex + Environment.NewLine;
                     // Shared: during an update two Songify processes write here at once.
-                    using var file = new FileStream(FilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                    using var file = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
                     file.Write(System.Text.Encoding.UTF8.GetBytes(text));
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)

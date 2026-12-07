@@ -186,7 +186,7 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
     }
 
     /// <summary>Asks the user to confirm (the window shows the question); true to go ahead.</summary>
-    public Func<string, bool>? Confirm { get; set; }
+    public Func<Question, bool>? Confirm { get; set; }
 
     /// <summary>Moves a replaced original to the Recycle Bin (the window sets it, to own any prompt Windows shows).</summary>
     public Action<string> Recycle { get; set; } = path => RecycleBin.Send(path, IntPtr.Zero);
@@ -461,8 +461,8 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
             Error = problem;
             return;
         }
-        if (!SaveCopies && Confirm?.Invoke(
-                $"Change the volume of {Songs(files.Count)} in place? The originals go to the Recycle Bin.") != true)
+        if (!SaveCopies && Confirm?.Invoke(new Question($"Level {Songs(files.Count)} in place?",
+                "The originals go to the Recycle Bin.", "Level in place")) != true)
             return;
         await RunAsync(files, SaveCopies ? "Saving levelled copies" : "Levelling", async (leveller, file, ct) =>
         {
@@ -496,7 +496,8 @@ public sealed partial class LevelVolumeViewModel : ObservableObject
             Error = problem;
             return;
         }
-        if (Confirm?.Invoke($"Replace {Songs(files.Count)} with their levelled copies? The originals go to the Recycle Bin.") != true)
+        if (Confirm?.Invoke(new Question($"Replace {Songs(files.Count)} with their levelled copies?",
+                "The originals go to the Recycle Bin.", "Replace originals")) != true)
             return;
         await RunAsync(files, "Replacing", async (leveller, file, ct) =>
         {

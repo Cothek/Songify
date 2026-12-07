@@ -4,9 +4,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using Songify.Core.Models;
 using Wpf.Ui.Controls;
-using MessageBox = System.Windows.MessageBox;
-using MessageBoxButton = System.Windows.MessageBoxButton;
-using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace Songify.App;
 
@@ -19,9 +16,8 @@ public partial class MainWindow : FluentWindow
         viewModel.EditRequested += editor => new EditSongWindow(editor) { Owner = this }.ShowDialog();
         viewModel.LevelVolumeRequested += ShowLevelVolume;
         viewModel.SettingsRequested += () => new SettingsWindow(viewModel) { Owner = this }.ShowDialog();
-        viewModel.Confirm = question =>
-            MessageBox.Show(this, question, "Redo songs", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
-        viewModel.ShowProblem = message => MessageBox.Show(this, message, "Redo songs", MessageBoxButton.OK, MessageBoxImage.Warning);
+        viewModel.Confirm = question => MessageWindow.Ask(this, question);
+        viewModel.ShowProblem = (title, message) => MessageWindow.Tell(this, title, message);
         var handle = new WindowInteropHelper(this).EnsureHandle();
         viewModel.Recycle = path => RecycleBin.Send(path, handle);
         Closing += StopLevellingFirst;
@@ -88,9 +84,15 @@ public partial class MainWindow : FluentWindow
         if (sender is DataGridRow { Item: TrackRecord track }) Edit(track);
     }
 
-    // F2 edits, as it renames in Explorer.
+    // F2 edits, as it renames in Explorer; Delete removes the selected songs from the list (it asks first).
     private void TrackGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Delete && ViewModel.RemoveSongsCommand.CanExecute(null))
+        {
+            e.Handled = true;
+            ViewModel.RemoveSongsCommand.Execute(null);
+            return;
+        }
         if (e.Key != Key.F2 || TrackGrid.SelectedItem is not TrackRecord track) return;
         e.Handled = true;
         Edit(track);

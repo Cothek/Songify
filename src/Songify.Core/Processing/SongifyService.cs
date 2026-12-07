@@ -29,11 +29,13 @@ public sealed class SongifyService : IAsyncDisposable
     private readonly VolumeLeveller _leveller;
     private readonly InternetConnection _internet;
 
-    private readonly object _gate = new();          // guards _tracks, _byId, _enqueued, _running
+    private readonly object _gate = new();          // guards _tracks, _byId, _enqueued, _parked, _running
     private readonly object _settingsGate = new();  // guards settings read-modify-write and its file
     private readonly List<TrackRecord> _tracks;
     private readonly Dictionary<string, TrackRecord> _byId;
     private readonly HashSet<string> _enqueued = [];
+    /// <summary>Queued songs set aside because they're no longer listed; queued again if their playlist comes back.</summary>
+    private readonly HashSet<string> _parked = [];
     private readonly Channel<TrackRecord> _queue = Channel.CreateUnbounded<TrackRecord>();
     private readonly Channel<SpotifyJob> _recordings = Channel.CreateUnbounded<SpotifyJob>(); // one recorder
     /// <summary>Songs handed back by the recorder to come from YouTube, by video ID (not kept across restarts).</summary>
@@ -159,6 +161,22 @@ public sealed class SongifyService : IAsyncDisposable
         }
         if (previous.PollIntervalMinutes != next.PollIntervalMinutes || previous.MonitoringEnabled != next.MonitoringEnabled)
             _pollSignal.Release(); // re-arm the wait with the new interval
+        if (!previous.Playlists.SequenceEqual(next.Playlists)) RequeueParked(); // a playlist came back
+    }
+
+    /// <summary>Queues again the songs set aside (<see cref="_parked"/>) that are listed again.</summary>
+    private void RequeueParked()
+    {
+        lock (_gate)
+        {
+            foreach (var id in _parked.ToList())
+            {
+                var track = _byId[id];
+                if (!IsListed(track)) continue;
+                _parked.Remove(id);
+                Enqueue(track);
+            }
+        }
     }
 
     public void CheckNow()
@@ -166,6 +184,20 @@ public sealed class SongifyService : IAsyncDisposable
         _manualCheckRequested = true;
         _pollSignal.Release();
     }
+
+    /// <summary>
+    /// Whether a song shows in the list and gets saved: the user hasn't removed it, and its playlist is still in the list
+    /// (songs from before Songify noted their playlist always are).
+    /// </summary>
+    public bool IsListed(TrackRecord track) => !track.Removed && HasPlaylist(track.PlaylistUrl);
+
+    private bool HasPlaylist(string? url) => url is null || _settings.Playlists.Contains(url, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Takes a song off the list for good (<see cref="TrackRecord.Removed"/>); its file stays. A song not yet saved isn't
+    /// saved. False, and nothing changes, while it's being saved.
+    /// </summary>
+    public bool Remove(TrackRecord track) => track.TryRemove();
 
     /// <summary>Re-queues a failed track. Ignored for tracks in any other state.</summary>
     public void Retry(TrackRecord track)
@@ -226,8 +258,7 @@ public sealed class SongifyService : IAsyncDisposable
         // time to show up as busy.
         for (var idleChecks = 0; idleChecks < 2;)
         {
-            var count = GetTracks().Count(t => t.Status is TrackStatus.Matching or TrackStatus.Downloading
-                or TrackStatus.Encoding or TrackStatus.Recording) + (_processor.IsEditing ? 1 : 0);
+            var count = GetTracks().Count(t => t.IsActive) + (_processor.IsEditing ? 1 : 0);
             busy?.Report(count);
             idleChecks = count == 0 ? idleChecks + 1 : 0;
             await Task.Delay(IdlePoll, ct);
@@ -337,12 +368,22 @@ public sealed class SongifyService : IAsyncDisposable
         if (kept) PlaylistTitleChanged?.Invoke(url, title);
     }
 
-    private bool TryAdd(VideoEntry entry, string playlistUrl)
+    /// <summary>
+    /// Adds a video found on a playlist, unless Songify knows it already. A known song whose playlist was removed moves to
+    /// this one, and a queued song set aside then (<see cref="_parked"/>) is queued again.
+    /// </summary>
+    internal bool TryAdd(VideoEntry entry, string playlistUrl)
     {
         TrackRecord track;
         lock (_gate)
         {
-            if (_byId.ContainsKey(entry.Id)) return false;
+            if (_byId.TryGetValue(entry.Id, out var known))
+            {
+                if (HasPlaylist(known.PlaylistUrl)) return false;
+                known.PlaylistUrl = playlistUrl;
+                if (IsListed(known) && _parked.Remove(known.VideoId)) Enqueue(known);
+                return false;
+            }
             track = new TrackRecord
             {
                 VideoId = entry.Id,
@@ -368,7 +409,7 @@ public sealed class SongifyService : IAsyncDisposable
             await foreach (var track in _queue.Reader.ReadAllAsync(ct))
             {
                 await WaitWhileHeldAsync(ct);
-                lock (_gate) _enqueued.Remove(track.VideoId);
+                if (!TakeFromQueue(track)) continue;
                 if (!track.TryClaim()) continue; // already handled or no longer queued
                 _fromYouTube.TryRemove(track.VideoId, out var afterRecording);
                 var job = await RunAsync(track, () => _processor.ProcessAsync(track, _settings, ct, afterRecording), _internet,
@@ -379,6 +420,29 @@ public sealed class SongifyService : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>
+    /// A worker's next song: false if it's no longer listed (removed, or its playlist was). It then stays queued; unless
+    /// removed, it's set aside until its playlist is back (<see cref="RequeueParked"/>, <see cref="TryAdd"/>).
+    /// </summary>
+    internal bool TakeFromQueue(TrackRecord track)
+    {
+        lock (_gate)
+        {
+            _enqueued.Remove(track.VideoId);
+            if (IsListed(track)) return true;
+            if (!track.Removed)
+            {
+                _parked.Add(track.VideoId);
+                return false;
+            }
+        }
+        _fromYouTube.TryRemove(track.VideoId, out _); // never needed again
+        return false;
+    }
+
+    /// <summary>The download queue, for tests.</summary>
+    internal ChannelReader<TrackRecord> Queue => _queue.Reader;
+
     /// <summary>Spotify recordings play in real time through one app, so they run one at a time here.</summary>
     private async Task RecorderAsync(CancellationToken ct)
     {
@@ -388,9 +452,20 @@ public sealed class SongifyService : IAsyncDisposable
             {
                 await WaitWhileHeldAsync(ct);
                 await WaitWhileRecordingsPausedAsync(job.Track, ct);
-                var outcome = await RunAsync(job.Track, () => _processor.RecordAsync(job, () => _settings, ct, () => IsHeld), _internet,
+                // A song no longer listed isn't recorded (also one that stops being listed while it waits for the PC
+                // to be idle): RecordAsync says "turned off".
+                var outcome = await RunAsync(job.Track,
+                    () => _processor.RecordAsync(job, () => _settings, ct, () => IsHeld, () => IsListed(job.Track)), _internet,
                     requeue: () => RequeueRecording(job), ct);
-                if (outcome is { RetryAt: not null } or { FromYouTube: true, WhyNotSpotify: not null }
+                if (outcome == RecordOutcome.TurnedOff && !IsListed(job.Track))
+                {
+                    // Back to the queue, where the workers set it aside; not marked to come from YouTube, so it's
+                    // recorded from Spotify if its playlist comes back.
+                    job.Track.Note = null;
+                    job.Track.Status = TrackStatus.Queued;
+                    Enqueue(job.Track);
+                }
+                else if (outcome is { RetryAt: not null } or { FromYouTube: true, WhyNotSpotify: not null }
                     && !await _internet.IsConnectedAsync(ct))
                 {
                     // Spotify stopped because the connection did: that doesn't use up an attempt or give up on Spotify.

@@ -38,14 +38,16 @@ public sealed class TrackRecord : INotifyPropertyChanged
     public required string OriginalTitle { get; init; }
     public string? Channel { get; init; }
     public int? DurationSeconds { get; init; }
-    public string? PlaylistUrl { get; init; }
     public DateTimeOffset AddedAt { get; init; } = DateTimeOffset.Now;
 
     private TrackStatus _status;
     private TrackSource _source;
-    private string? _artist, _title, _album, _matchedVideoId, _note, _filePath, _quality;
+    private string? _playlistUrl, _artist, _title, _album, _matchedVideoId, _note, _filePath, _quality;
     private double? _matchScore;
-    private bool _needsReview, _skipSpotify;
+    private bool _needsReview, _skipSpotify, _removed;
+
+    /// <summary>The playlist the song shows under: the first that found it, or another one with it once that one is removed.</summary>
+    public string? PlaylistUrl { get => _playlistUrl; set => Set(ref _playlistUrl, value); }
 
     public TrackStatus Status { get => _status; set => Set(ref _status, value); }
     public TrackSource Source { get => _source; set => Set(ref _source, value); }
@@ -69,9 +71,19 @@ public sealed class TrackRecord : INotifyPropertyChanged
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] // most songs never have it
     public bool SkipSpotify { get => _skipSpotify; set => Set(ref _skipSpotify, value); }
 
+    /// <summary>
+    /// Taken off the list by the user (<see cref="TryRemove"/>): hidden, and not saved if it isn't yet. The song is still
+    /// remembered, so it's never saved again while it's on a playlist.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Removed { get => _removed; set => Set(ref _removed, value); }
+
     [JsonIgnore]
-    public bool IsInProgress => Status is TrackStatus.Matching or TrackStatus.Downloading or TrackStatus.Encoding
-        or TrackStatus.WaitingToRecord or TrackStatus.Recording;
+    public bool IsInProgress => Status == TrackStatus.WaitingToRecord || IsActive;
+
+    /// <summary>Being matched, downloaded, converted or recorded right now (not just waiting).</summary>
+    [JsonIgnore]
+    public bool IsActive => Status is TrackStatus.Matching or TrackStatus.Downloading or TrackStatus.Encoding or TrackStatus.Recording;
 
     /// <summary>Waiting or being worked on.</summary>
     [JsonIgnore]
@@ -88,8 +100,22 @@ public sealed class TrackRecord : INotifyPropertyChanged
     {
         lock (_claimLock)
         {
-            if (Status != TrackStatus.Queued) return false;
+            if (Status != TrackStatus.Queued || Removed) return false;
             Status = TrackStatus.Matching;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Atomically marks the song <see cref="Removed"/>. False while it's being saved (<see cref="IsActive"/>): what
+    /// it's doing can't be stopped halfway, and would leave a file behind.
+    /// </summary>
+    public bool TryRemove()
+    {
+        lock (_claimLock)
+        {
+            if (IsActive) return false;
+            Removed = true;
             return true;
         }
     }

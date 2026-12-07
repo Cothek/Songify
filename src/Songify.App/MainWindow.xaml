@@ -84,6 +84,8 @@
             <MenuItem Header="Open the playlist video"
                       Command="{Binding OpenOriginalVideoCommand}"
                       CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+            <Separator />
+            <MenuItem Header="Remove from list…" InputGestureText="Del" Command="{Binding RemoveSongsCommand}" />
         </ContextMenu>
 
         <!-- On the playlist list (right-click selects the row first) -->

@@ -90,13 +90,15 @@ public sealed class TrackProcessor(
     /// job then, so one such song doesn't hold up the others. If Spotify can't record the song (or recording was turned
     /// off), says to take it from YouTube; the caller hands it back to the download workers with this outcome, so
     /// downloads don't hold up recordings. <paramref name="settings"/> is read live: a job may wait for days.
-    /// While <paramref name="held"/> is true (an update waits to restart), a recording doesn't start.
+    /// While <paramref name="held"/> is true (an update waits to restart), a recording doesn't start. Once
+    /// <paramref name="wanted"/> is false (the song was taken off the list), it's handled as if recording were turned off.
     /// </summary>
     public async Task<RecordOutcome> RecordAsync(
-        SpotifyJob job, Func<AppSettings> settings, CancellationToken ct, Func<bool>? held = null)
+        SpotifyJob job, Func<AppSettings> settings, CancellationToken ct, Func<bool>? held = null, Func<bool>? wanted = null)
     {
         var track = job.Track;
-        if (!settings().RecordFromSpotify || spotifyRecorder is null)
+        bool StillWanted() => settings().RecordFromSpotify && (wanted?.Invoke() ?? true);
+        if (!StillWanted() || spotifyRecorder is null)
             return RecordOutcome.TurnedOff; // while the job was waiting
 
         var outcome = RecordOutcome.Saved;
@@ -104,7 +106,7 @@ public sealed class TrackProcessor(
         {
             var options = new RecordingOptions(
                 () => settings() is { SpotifyOnlyWhenIdle: true } s ? TimeSpan.FromMinutes(s.SpotifyIdleMinutes) : null,
-                () => settings().RecordFromSpotify,
+                StillWanted,
                 held ?? (() => false));
             void OnPhase(RecordingPhase phase)
             {

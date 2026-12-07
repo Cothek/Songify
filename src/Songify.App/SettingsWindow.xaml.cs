@@ -1,9 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
 using Wpf.Ui.Controls;
-using MessageBox = System.Windows.MessageBox;
-using MessageBoxButton = System.Windows.MessageBoxButton;
-using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace Songify.App;
 
@@ -13,19 +10,18 @@ namespace Songify.App;
 /// </summary>
 public partial class SettingsWindow : FluentWindow
 {
+    // The account risk first: the plain Windows box this replaced flagged it with a warning icon and sound.
     private const string SpotifyQuestion =
+        "Recording breaks Spotify's Terms of Use and could get the account banned. Use a separate free account.\n\n" +
         "Songify will play each song in the Spotify app in real time, one at a time, and mute your PC's sound while it records. " +
         "A long playlist takes hours.\n\n" +
-        "Keep Spotify's own volume at 100%, and turn off Crossfade and Automix in Spotify's settings.\n\n" +
-        "Recording breaks Spotify's Terms of Use and could get the account banned. Use a separate free account.";
+        "Keep Spotify's own volume at 100%, and turn off Crossfade and Automix in Spotify's settings.";
 
     public SettingsWindow(MainViewModel viewModel)
     {
         InitializeComponent();
         DataContext = viewModel;
-        viewModel.ConfirmSpotifyRecording = () =>
-            MessageBox.Show(this, SpotifyQuestion, "Record from Spotify?", MessageBoxButton.OKCancel, MessageBoxImage.Warning)
-                == MessageBoxResult.OK;
+        viewModel.ConfirmSpotifyRecording = () => MessageWindow.Ask(this, new Question("Record from Spotify?", SpotifyQuestion, "Turn on"));
         viewModel.OutputFolderError = null; // a message from before this window opened isn't news
         if (!viewModel.Update.CheckNowCommand.IsRunning) viewModel.Update.CheckNowResult = null; // else it says "Checking…"
         viewModel.PropertyChanged += OnViewModelChanged;

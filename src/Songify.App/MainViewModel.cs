@@ -82,7 +82,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private int _failedCount;
     [ObservableProperty] private int _pendingCount;
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(RetrySelectedCommand), nameof(MarkCheckedCommand), nameof(RedoCommand), nameof(RedoFromYouTubeMusicCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RetrySelectedCommand), nameof(MarkCheckedCommand), nameof(RedoCommand), nameof(RedoFromYouTubeMusicCommand), nameof(RemoveSongsCommand))]
     private IReadOnlyList<TrackRecord> _selectedTracks = [];
 
     public bool ShowBitrate => SelectedFormat.UsesBitrate();
@@ -132,10 +132,11 @@ public sealed partial class MainViewModel : ObservableObject
         (SelectedFormat.UsesBitrate() ? AudioEncoder.KbpsLabel(SelectedFormat.ShortName(), Bitrate) : SelectedFormat.ShortName())
         + (LevelOnSave ? $" · {LevelTarget.Value:0;−0} LUFS" : "");
 
-    /// <summary>Shown over the empty song list: nothing at all yet, or nothing from the selected playlist yet.</summary>
+    /// <summary>Shown over the empty song list: no playlists yet, or no songs (from the selected playlist) yet.</summary>
     public string? EmptyListText =>
         TotalCount > 0 ? null
-        : Tracks.Count == 0 ? "Songs from your playlists show up here. Add a playlist link on the left to start."
+        : HasNoPlaylists ? "Songs from your playlists show up here. Add a playlist link on the left to start."
+        : SelectedPlaylist?.Url is null ? "No songs yet. Songify adds them as it checks your playlists."
         : "No songs from this playlist yet. Songify adds them as it checks the playlist.";
 
     /// <summary>Where songs come from, in the order they're tried: "Spotify → YouTube Music → the video".</summary>
@@ -196,7 +197,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         foreach (var track in service.GetTracks()) AddTrack(track);
         TracksView = CollectionViewSource.GetDefaultView(Tracks);
-        TracksView.Filter = o => o is TrackRecord t && InSelectedPlaylist(t) && Matches(t, Filter);
+        TracksView.Filter = o => o is TrackRecord t && _service.IsListed(t) && InSelectedPlaylist(t) && Matches(t, Filter);
         SelectedPlaylist = _allSongs;
         Playlists.CollectionChanged += (_, _) =>
         {
@@ -229,8 +230,12 @@ public sealed partial class MainViewModel : ObservableObject
         {
             if (e.PropertyName is nameof(TrackRecord.Status) or nameof(TrackRecord.NeedsReview))
                 _dispatcher.BeginInvoke(ScheduleRefresh);
+            else if (e.PropertyName is nameof(TrackRecord.PlaylistUrl)) // moved to another playlist when its own was removed
+                _dispatcher.BeginInvoke(() => { _listChanged = true; ScheduleRefresh(); });
         };
     }
+
+    private bool _listChanged;
 
     private void ScheduleRefresh()
     {
@@ -241,28 +246,39 @@ public sealed partial class MainViewModel : ObservableObject
     {
         _refreshTimer.Stop();
         RecountNow();
-        if (Filter != TrackFilter.All) TracksView.Refresh();
+        if (Filter != TrackFilter.All || _listChanged) TracksView.Refresh();
+        _listChanged = false;
         RetrySelectedCommand.NotifyCanExecuteChanged();
         MarkCheckedCommand.NotifyCanExecuteChanged();
         RedoCommand.NotifyCanExecuteChanged();
         RedoFromYouTubeMusicCommand.NotifyCanExecuteChanged();
+        RemoveSongsCommand.NotifyCanExecuteChanged();
         EditSongCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>Shows the list again after songs left it (removed, or their playlist was).</summary>
+    private void RefreshList()
+    {
+        RecountNow();
+        TracksView.Refresh();
     }
 
     private void RecountNow()
     {
-        // The filter tabs count the selected playlist's songs; the status bar's "saved" counts them all.
-        var shown = Tracks.Where(InSelectedPlaylist).ToList();
+        // Removed songs, and those of removed playlists, aren't counted anywhere. The filter tabs count the selected
+        // playlist's songs; the status bar's "saved" counts them all.
+        var listed = Tracks.Where(_service.IsListed).ToList();
+        var shown = listed.Where(InSelectedPlaylist).ToList();
         TotalCount = shown.Count;
-        SavedCount = Tracks.Count(t => t.Status == TrackStatus.Done);
+        SavedCount = listed.Count(t => t.Status == TrackStatus.Done);
         ReviewCount = shown.Count(t => Matches(t, TrackFilter.Review));
         FailedCount = shown.Count(t => Matches(t, TrackFilter.Failed));
         PendingCount = shown.Count(t => Matches(t, TrackFilter.Pending));
         OnPropertyChanged(nameof(EmptyListText)); // also depends on whether there are songs at all
 
-        var byPlaylist = Tracks.ToLookup(t => t.PlaylistUrl ?? "", StringComparer.OrdinalIgnoreCase);
+        var byPlaylist = listed.ToLookup(t => t.PlaylistUrl ?? "", StringComparer.OrdinalIgnoreCase);
         foreach (var playlist in Playlists)
-            playlist.Details = Describe(playlist.Url is { } url ? [.. byPlaylist[url]] : Tracks);
+            playlist.Details = Describe(playlist.Url is { } url ? [.. byPlaylist[url]] : listed);
     }
 
     /// <summary>A playlist's song count and the most pressing thing about them, e.g. "42 songs · 2 to check".</summary>
@@ -406,8 +422,8 @@ public sealed partial class MainViewModel : ObservableObject
         var playlist = new PlaylistItem(url, PlaylistItem.NameFromUrl(url));
         Playlists.Add(playlist);
         CancelAddingPlaylist();
+        PushSettings(); // first: a playlist added again shows the songs Songify remembers from it
         SelectedPlaylist = playlist; // shows its songs as they're found
-        PushSettings();
         _service.CheckNow();
     }
 
@@ -416,7 +432,9 @@ public sealed partial class MainViewModel : ObservableObject
     // "All songs" isn't a playlist.
     private static bool IsPlaylist(PlaylistItem? playlist) => playlist?.Url is not null;
 
-    // Its songs stay in the list (under "All songs") and in the save folder.
+    // Its songs leave the list too, and those waiting to be saved aren't saved; files stay in the save folder. Songify still
+    // knows the songs: adding the playlist again brings them back without saving them twice. A song that's also on a
+    // playlist that stays moves to it at the next check, which starts now.
     [RelayCommand(CanExecute = nameof(IsPlaylist))]
     private void RemovePlaylist(PlaylistItem? playlist)
     {
@@ -424,6 +442,8 @@ public sealed partial class MainViewModel : ObservableObject
         if (SelectedPlaylist == playlist) SelectedPlaylist = _allSongs;
         Playlists.Remove(playlist!);
         PushSettings();
+        RefreshList();
+        if (Playlists.Any(IsPlaylist)) _service.CheckNow();
     }
 
     [RelayCommand(CanExecute = nameof(IsPlaylist))]
@@ -468,14 +488,14 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var track in SelectedTracks) _service.Retry(track);
     }
 
-    /// <summary>Asks before songs are redone (set by the window); anything but true cancels.</summary>
-    public Func<string, bool>? Confirm { get; set; }
+    /// <summary>Asks before songs are redone or removed (set by the window). Anything but true cancels.</summary>
+    public Func<Question, bool>? Confirm { get; set; }
 
     /// <summary>Moves a redone song's file to the Recycle Bin (the window sets it, to own any prompt Windows shows).</summary>
     public Action<string> Recycle { get; set; } = path => RecycleBin.Send(path, IntPtr.Zero);
 
-    /// <summary>Tells the user why some songs weren't redone (set by the window).</summary>
-    public Action<string>? ShowProblem { get; set; }
+    /// <summary>Tells the user why some songs weren't redone or removed (set by the window): what happened, then why.</summary>
+    public Action<string, string>? ShowProblem { get; set; }
 
     private static bool CanRedo(TrackRecord track) => track.Status is TrackStatus.Done or TrackStatus.Failed;
     private bool CanRedoSelected() => SelectedTracks.Any(CanRedo);
@@ -494,14 +514,18 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var tracks = SelectedTracks.Where(CanRedo).ToList();
         if (tracks.Count == 0) return;
-        var songs = tracks.Count == 1 ? $"\"{tracks[0].DisplayTitle}\"" : $"{tracks.Count} songs";
-        var files = tracks.Any(t => t.FilePath is not null) ? " Saved files go to the Recycle Bin, and" : "";
+        var one = tracks.Count == 1;
+        var songs = Songs(tracks.Select(t => t.DisplayTitle).ToList());
+        var (theSongs, them) = one ? ("the song", "it") : ("the songs", "them");
+        var files = tracks.Any(t => t.FilePath is not null) ? (one ? "Its saved file goes" : "Saved files go") + " to the Recycle Bin, and " : "";
         var question = skipSpotify
-            ? $"Redo {songs} from YouTube Music?{files} Songify downloads the songs again from YouTube Music"
-              + $"{(AllowVideoFallback ? ", or from the video if YouTube Music doesn't have them" : "")}. "
-              + "They aren't recorded from Spotify, unless you choose Redo for them later."
-            : $"Redo {songs}?{files} Songify saves the songs again"
-              + (RecordFromSpotify ? ", recording from Spotify where it can (in real time, one song at a time)." : ".");
+            ? new Question($"Redo {songs} from YouTube Music?",
+                $"{files}Songify downloads {theSongs} again from YouTube Music"
+                + $"{(AllowVideoFallback ? $", or from the video if YouTube Music doesn't have {them}" : "")}. "
+                + $"{(one ? "It isn't" : "They aren't")} recorded from Spotify, unless you choose Redo for {them} later.", "Redo")
+            : new Question($"Redo {songs}?",
+                $"{files}Songify saves {theSongs} again"
+                + (RecordFromSpotify ? ", recording from Spotify where it can (in real time, one song at a time)." : "."), "Redo");
         if (Confirm?.Invoke(question) != true) return;
 
         var notRedone = new List<string>();
@@ -512,11 +536,47 @@ public sealed partial class MainViewModel : ObservableObject
             catch (IOException) { notRedone.Add(title); }
         }
         if (notRedone.Count == 0) return;
-        var names = string.Join("\n", notRedone.Take(5)) + (notRedone.Count > 5 ? $"\n…and {notRedone.Count - 5} more" : "");
-        var one = notRedone.Count == 1;
-        ShowProblem?.Invoke((one ? "This song wasn't redone" : $"These {notRedone.Count} songs weren't redone")
-                            + $", because Songify couldn't move {(one ? "its file" : "their files")} to the Recycle Bin:"
-                            + $"\n\n{names}\n\nClose {(one ? "it" : "them")} in any app that has {(one ? "it" : "them")} open, and try again.");
+        var single = notRedone.Count == 1;
+        ShowProblem?.Invoke($"{Songs(notRedone)} {(single ? "wasn't" : "weren't")} redone",
+            $"Songify couldn't move {(single ? "its file" : "their files")} to the Recycle Bin:\n\n{NameList(notRedone)}"
+            + $"\n\nClose {(single ? "it" : "them")} in any app that has {(single ? "it" : "them")} open, and try again.");
+    }
+
+    /// <summary>One song by its title in quotes, or "3 songs".</summary>
+    private static string Songs(IReadOnlyList<string> titles) => titles.Count == 1 ? $"\"{titles[0]}\"" : $"{titles.Count} songs";
+
+    /// <summary>Song titles one per line, at most five ("…and 3 more").</summary>
+    private static string NameList(IReadOnlyList<string> titles) =>
+        string.Join("\n", titles.Take(5)) + (titles.Count > 5 ? $"\n…and {titles.Count - 5} more" : "");
+
+    // Not a song being saved right now: that can't be stopped halfway.
+    private static bool CanRemove(TrackRecord track) => !track.IsActive;
+    private bool CanRemoveSelected() => SelectedTracks.Any(CanRemove);
+
+    /// <summary>Takes the selected songs off the list for good; their files stay, and they aren't saved again.</summary>
+    [RelayCommand(CanExecute = nameof(CanRemoveSelected))]
+    private void RemoveSongs()
+    {
+        var tracks = SelectedTracks.Where(CanRemove).ToList();
+        if (tracks.Count == 0) return;
+        var one = tracks.Count == 1;
+        var busy = SelectedTracks.Count - tracks.Count;
+        var text = (tracks.Any(t => t.FilePath is not null) ? (one ? "Its saved file stays" : "Saved files stay") + " in the save folder. " : "")
+                   + $"Songify won't save {(one ? "it" : "them")} again, even while {(one ? "it's" : "they're")} on the playlist."
+                   + " This can't be undone."
+                   + (busy > 0 ? $" {(busy == 1 ? "1 selected song is" : $"{busy} selected songs are")} being saved right now and stay{(busy == 1 ? "s" : "")} on the list." : "");
+        var question = new Question($"Remove {Songs(tracks.Select(t => t.DisplayTitle).ToList())} from the list?", text, "Remove",
+            Destructive: true);
+        if (Confirm?.Invoke(question) != true) return;
+
+        // A worker may have started on one while the question was open.
+        var notRemoved = tracks.Where(t => !_service.Remove(t)).Select(t => t.DisplayTitle).ToList();
+        RefreshList();
+        if (notRemoved.Count == 0) return;
+        var single = notRemoved.Count == 1;
+        ShowProblem?.Invoke($"{Songs(notRemoved)} {(single ? "wasn't" : "weren't")} removed",
+            $"Songify started saving {(single ? "it" : "them")} meanwhile:\n\n{NameList(notRemoved)}"
+            + $"\n\nRemove {(single ? "it" : "them")} once {(single ? "it's" : "they're")} done.");
     }
 
     /// <summary>Asks the window to show the "Level volume" window.</summary>
