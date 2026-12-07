@@ -27,6 +27,7 @@ public sealed class SongifyService : IAsyncDisposable
     private readonly YtDlpClient _ytDlp;
     private readonly TrackProcessor _processor;
     private readonly VolumeLeveller _leveller;
+    private readonly InternetConnection _internet;
 
     private readonly object _gate = new();          // guards _tracks, _byId, _enqueued, _running
     private readonly object _settingsGate = new();  // guards settings read-modify-write and its file
@@ -74,6 +75,7 @@ public sealed class SongifyService : IAsyncDisposable
         _http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36");
+        _internet = new InternetConnection();
         spotifyRecorder?.RecoverFromCrash(); // after logging is set up
         Updater = new AppUpdater(_http, paths.LocalDir);
         _tools = new ToolManager(paths.ToolsDir, _http);
@@ -93,6 +95,7 @@ public sealed class SongifyService : IAsyncDisposable
         {
             // Work interrupted by a previous exit starts over.
             if (track.IsInProgress) track.Status = TrackStatus.Queued;
+            if (track.Note == OfflineNote) track.Note = null; // saved by a crash while waiting for the connection
             track.PropertyChanged += OnTrackChanged;
         }
         _saveTimer = new Timer(_ => SaveLibrary(), null, Timeout.Infinite, Timeout.Infinite);
@@ -368,7 +371,8 @@ public sealed class SongifyService : IAsyncDisposable
                 lock (_gate) _enqueued.Remove(track.VideoId);
                 if (!track.TryClaim()) continue; // already handled or no longer queued
                 _fromYouTube.TryRemove(track.VideoId, out var afterRecording);
-                var job = await RunAsync(track, () => _processor.ProcessAsync(track, _settings, ct, afterRecording), ct);
+                var job = await RunAsync(track, () => _processor.ProcessAsync(track, _settings, ct, afterRecording), _internet,
+                    requeue: () => RequeueDownload(track, afterRecording), ct);
                 if (job is not null) _recordings.Writer.TryWrite(job);
             }
         }
@@ -384,8 +388,17 @@ public sealed class SongifyService : IAsyncDisposable
             {
                 await WaitWhileHeldAsync(ct);
                 await WaitWhileRecordingsPausedAsync(job.Track, ct);
-                var outcome = await RunAsync(job.Track, () => _processor.RecordAsync(job, () => _settings, ct, () => IsHeld), ct);
-                if (outcome?.RetryAt is { } at)
+                var outcome = await RunAsync(job.Track, () => _processor.RecordAsync(job, () => _settings, ct, () => IsHeld), _internet,
+                    requeue: () => RequeueRecording(job), ct);
+                if (outcome is { RetryAt: not null } or { FromYouTube: true, WhyNotSpotify: not null }
+                    && !await _internet.IsConnectedAsync(ct))
+                {
+                    // Spotify stopped because the connection did: that doesn't use up an attempt or give up on Spotify.
+                    if (outcome.RetryAt is not null) job.DidNotPlayCount--;
+                    await WaitForConnectionAsync(job.Track, _internet, outcome.WhyNotSpotify ?? "Spotify didn't play the song", ct);
+                    RequeueRecording(job);
+                }
+                else if (outcome?.RetryAt is { } at)
                 {
                     // Spotify Free's daily limit stops every song, not just this one: wait it out before trying others.
                     if (outcome.PauseRecordings) _recordingsPausedUntil = at;
@@ -437,24 +450,76 @@ public sealed class SongifyService : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
-    /// <summary>Runs one track's work; a failure marks only that track failed. Rethrows cancellation on shutdown.</summary>
-    private static async Task<T?> RunAsync<T>(TrackRecord track, Func<Task<T>> work, CancellationToken ct)
+    /// <summary>Back to the download workers after a lost connection, still skipping Spotify if a recording already failed.</summary>
+    private void RequeueDownload(TrackRecord track, RecordOutcome? afterRecording)
+    {
+        if (afterRecording is not null) _fromYouTube[track.VideoId] = afterRecording;
+        Enqueue(track);
+    }
+
+    /// <summary>Back to the recorder after a lost connection.</summary>
+    private void RequeueRecording(SpotifyJob job)
+    {
+        job.Track.Status = TrackStatus.WaitingToRecord;
+        _recordings.Writer.TryWrite(job);
+    }
+
+    internal const string OfflineNote = "Waiting for the internet connection to come back";
+
+    /// <summary>Shows the song as waiting (Queued, with <see cref="OfflineNote"/>) until the connection is back.</summary>
+    internal static async Task WaitForConnectionAsync(TrackRecord track, InternetConnection internet, string why, CancellationToken ct)
+    {
+        AppLog.Warn($"No internet connection: \"{track.OriginalTitle}\" is tried again once it's back ({why})");
+        track.Note = OfflineNote;
+        track.Status = TrackStatus.Queued; // also what a restart meanwhile resumes from
+        try
+        {
+            await internet.WaitUntilConnectedAsync(ct);
+        }
+        finally
+        {
+            track.Note = null;
+        }
+        AppLog.Info($"The internet connection is back: \"{track.OriginalTitle}\" goes back in the queue");
+    }
+
+    /// <summary>
+    /// Runs one track's work; a failure marks only that track failed. But if the internet connection is down, the
+    /// failure isn't the song's: it waits (Queued, with <see cref="OfflineNote"/>) until the connection is back, then
+    /// goes back to its queue through <paramref name="requeue"/>. That holds up this worker, so a lost connection
+    /// pauses the queue instead of failing every song in it. Rethrows cancellation on shutdown.
+    /// </summary>
+    internal static async Task<T?> RunAsync<T>(
+        TrackRecord track, Func<Task<T>> work, InternetConnection internet, Action requeue, CancellationToken ct)
     {
         try
         {
-            return await work();
+            Exception failure;
+            try
+            {
+                return await work();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failure = ex;
+            }
+
+            if (await internet.IsConnectedAsync(ct))
+            {
+                track.Note = failure.Message;
+                track.Status = TrackStatus.Failed;
+                AppLog.Error($"Failed: {track.OriginalTitle}", failure);
+                return default;
+            }
+
+            await WaitForConnectionAsync(track, internet, failure.Message, ct);
+            requeue();
+            return default;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             track.Status = TrackStatus.Queued; // resume next launch
             throw;
-        }
-        catch (Exception ex)
-        {
-            track.Note = ex.Message;
-            track.Status = TrackStatus.Failed;
-            AppLog.Error($"Failed: {track.OriginalTitle}", ex);
-            return default;
         }
     }
 
@@ -513,6 +578,7 @@ public sealed class SongifyService : IAsyncDisposable
             await _saveTimer.DisposeAsync();
             SaveLibrary();
             _http.Dispose();
+            _internet.Dispose();
             _pollSignal.Dispose();
             _cts.Dispose();
         }

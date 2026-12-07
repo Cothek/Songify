@@ -172,7 +172,7 @@ public class UpdateTests
     }
 
     private static Task<UpdateCheck> Check(Func<HttpResponseMessage> answer) =>
-        new AppUpdater(new HttpClient(new Answering(answer)), Path.GetTempPath()).CheckAsync(V030, default);
+        new AppUpdater(new HttpClient(new FakeHttp(_ => answer())), Path.GetTempPath()).CheckAsync(V030, default);
 
     [Fact]
     public async Task A_check_tells_up_to_date_from_newer()
@@ -189,13 +189,6 @@ public class UpdateTests
         Assert.Equal(new UpdateCheck(null, Failed: true), await Check(() => new(HttpStatusCode.Forbidden))); // rate limited
         Assert.Equal(new UpdateCheck(null, Failed: true), await Check(() => throw new HttpRequestException("offline")));
         Assert.Equal(new UpdateCheck(null, Failed: true), await Check(() => new(HttpStatusCode.OK) { Content = new StringContent("{ not json") }));
-    }
-
-    /// <summary>Answers every request with what <paramref name="answer"/> returns or throws.</summary>
-    private sealed class Answering(Func<HttpResponseMessage> answer) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
-            Task.FromResult(answer());
     }
 }
 
