@@ -54,7 +54,7 @@ How a recording works: Songify opens the song in Spotify, records only Spotify's
 - Turn off Crossfade and Automix in Spotify's Playback settings if your account has them: they blend the song into the next one.
 - With **Original** format, recordings are saved as Ogg Vorbis 160 kbps, Spotify Free's own quality.
 - If Spotify plays something else (Free accounts have an unpublished daily limit on choosing songs), Songify pauses recording for an hour, then records the next songs and tries that one again, up to three times before taking it from YouTube. Any other recording failure takes the song from YouTube right away.
-- If Deezer or MusicBrainz can't be reached, the song is marked Failed (as when YouTube Music is down) rather than taken from YouTube; use **Try again** later.
+- If Deezer or MusicBrainz can't be reached, the song is marked Failed (as when YouTube Music is down) rather than taken from YouTube; use **Try again** later. If the whole internet connection is down, songs aren't failed: Songify pauses, the songs it was working on show "Waiting for the internet connection to come back", and it carries on by itself once it's back. A recording that stops because the connection dropped is recorded again then, rather than taken from YouTube.
 - Recording breaks Spotify's Terms of Use and could get the account banned. Use a separate free account.
 
 ## Download
