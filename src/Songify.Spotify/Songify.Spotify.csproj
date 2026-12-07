@@ -10,6 +10,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- UI Automation (UIAutomationClient), which reads Spotify's search results. Not UseWPF: no WPF implicit usings. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Songify.Core\Songify.Core.csproj" />
   </ItemGroup>
 

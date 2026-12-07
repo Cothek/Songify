@@ -408,7 +408,7 @@ public sealed class SongifyService : IAsyncDisposable
                 {
                     // Downloads run on the workers, in parallel, without holding up the next recording.
                     _fromYouTube[job.Track.VideoId] = outcome;
-                    job.Track.Note = null; // "Records once this PC has been idle…" no longer applies
+                    job.Track.Note = null; // "Found and recorded in Spotify once this PC has been idle…" no longer applies
                     job.Track.Status = TrackStatus.Queued;
                     Enqueue(job.Track);
                 }

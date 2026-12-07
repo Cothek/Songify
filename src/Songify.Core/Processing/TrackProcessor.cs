@@ -7,21 +7,22 @@ using Songify.Core.YouTube;
 
 namespace Songify.Core.Processing;
 
-/// <summary>A track waiting for the Spotify recorder. If recording fails, the song comes from YouTube instead.</summary>
+/// <summary>
+/// A track waiting for the Spotify recorder, which looks it up in the Spotify app and records it. If Spotify doesn't
+/// have it or recording fails, the song comes from YouTube instead.
+/// </summary>
 public sealed class SpotifyJob
 {
-    internal SpotifyJob(TrackRecord track, TrackProcessor.SourcePlan plan, SpotifyMatch match, ParsedTitle parsed)
+    internal SpotifyJob(TrackRecord track, ParsedTitle parsed)
     {
         Track = track;
-        Plan = plan;
-        Match = match;
         Parsed = parsed;
     }
 
     public TrackRecord Track { get; }
-    public SpotifyMatch Match { get; }
-    internal TrackProcessor.SourcePlan Plan { get; }
     internal ParsedTitle Parsed { get; }
+    /// <summary>The Spotify track, once found: a later attempt records it without searching again.</summary>
+    public SpotifyMatch? Found { get; internal set; }
     /// <summary>Times Spotify didn't play the song, or the recording was interrupted, so far.</summary>
     internal int DidNotPlayCount { get; set; }
 }
@@ -84,8 +85,8 @@ public sealed class TrackProcessor(
     }
 
     /// <summary>
-    /// Records a <see cref="SpotifyJob"/> and saves it. Run one at a time: it plays the song in real time.
-    /// If Spotify played something else (e.g. the Free daily limit), says when to try again; the caller re-queues the
+    /// Looks a <see cref="SpotifyJob"/> up in the Spotify app, records it and saves it. Run one at a time: it plays the
+    /// song in real time. If Spotify doesn't have the song, says to take it from YouTube. If Spotify played something else (e.g. the Free daily limit), says when to try again; the caller re-queues the
     /// job then, so one such song doesn't hold up the others. If Spotify can't record the song (or recording was turned
     /// off), says to take it from YouTube; the caller hands it back to the download workers with this outcome, so
     /// downloads don't hold up recordings. <paramref name="settings"/> is read live: a job may wait for days.
@@ -107,16 +108,33 @@ public sealed class TrackProcessor(
                 held ?? (() => false));
             void OnPhase(RecordingPhase phase)
             {
-                track.Status = phase == RecordingPhase.Recording ? TrackStatus.Recording : TrackStatus.WaitingToRecord;
+                track.Status = phase switch
+                {
+                    RecordingPhase.Searching => TrackStatus.Matching,
+                    RecordingPhase.Recording => TrackStatus.Recording,
+                    _ => TrackStatus.WaitingToRecord,
+                };
                 track.Note = phase == RecordingPhase.WaitingForIdle
-                    ? $"Records once this PC has been idle for {settings().SpotifyIdleMinutes} min"
+                    ? $"{(job.Found is null ? "Looked up and recorded" : "Recorded")} in Spotify once this PC has been idle for {settings().SpotifyIdleMinutes} min"
                     : null;
             }
+            var song = new SpotifySongRequest(job.Parsed.Query, async (results, c) =>
+            {
+                var match = await spotifyResolver.ChooseAsync(job.Parsed, track.DurationSeconds, settings().MinMatchScore, results, c);
+                // Chosen without its length (track pages unreadable): a later attempt may find a better version.
+                if (match?.Track.DurationSeconds is not null) job.Found = match;
+                return match;
+            }, job.Found);
 
-            string recording;
+            SpotifyRecording recording;
             try
             {
-                recording = await spotifyRecorder.RecordAsync(job.Match.Track, options, work, OnPhase, ct);
+                recording = await spotifyRecorder.RecordAsync(song, options, work, OnPhase, ct);
+            }
+            catch (SpotifyRecordingException ex) when (ex.Failure == SpotifyFailure.NotFound)
+            {
+                outcome = new RecordOutcome(FromYouTube: true, WhyNotSpotify: NotOnSpotify);
+                return;
             }
             catch (SpotifyRecordingException ex) when (ex.Failure is SpotifyFailure.DidNotPlay or SpotifyFailure.Interrupted
                                                        && ++job.DidNotPlayCount < DidNotPlayAttempts)
@@ -144,7 +162,8 @@ public sealed class TrackProcessor(
 
             var current = settings();
             var output = AudioEncoder.PlanRecordingOutput(current.Format, current.BitrateKbps);
-            await SaveAsync(track, job.Plan, recording, output, job.Plan.Tags, work, current, ct);
+            var plan = SpotifyPlan(recording);
+            await SaveAsync(track, plan, recording.Path, output, plan.Tags, work, current, ct);
         });
         return outcome;
     }
@@ -334,14 +353,9 @@ public sealed class TrackProcessor(
             }
             else
             {
-                // A lookup outage throws (the track fails and can be tried again) rather than settling for YouTube.
-                var match = await spotifyResolver.FindAsync(parsed, track.DurationSeconds, settings.MinMatchScore, ct);
-                if (match is not null)
-                {
-                    AppLog.Info($"Found \"{track.OriginalTitle}\" on Spotify → {match.Track.Artist} - {match.Track.Title} ({match.Score:0.00}); queued to record");
-                    return new SpotifyJob(track, SpotifyPlan(match), match, parsed);
-                }
-                whyNotSpotify = "Not found on Spotify";
+                // The recorder looks it up in the Spotify app (once the PC is idle: that brings Spotify to the front)
+                // and hands it back if Spotify doesn't have it.
+                return new SpotifyJob(track, parsed);
             }
         }
 
@@ -427,10 +441,14 @@ public sealed class TrackProcessor(
         return new SourcePlan(TrackSource.YouTubeMusic, match.VideoId, tags, covers, score, needsReview, note);
     }
 
-    private static SourcePlan SpotifyPlan(SpotifyMatch match)
+    internal const string NotOnSpotify = "Not found on Spotify";
+
+    /// <summary>What a recording is saved as: tags from the track page, album and album artist from what Spotify played.</summary>
+    internal static SourcePlan SpotifyPlan(SpotifyRecording recording)
     {
+        var match = recording.Match;
         var t = match.Track;
-        var tags = new TrackTags(t.Title, t.Artist, t.Album, t.Artist, SpotifyTrack.Url(t.Id), t.Year);
+        var tags = new TrackTags(t.Title, t.Artist, recording.Album, recording.AlbumArtist ?? t.LeadArtist, SpotifyTrack.Url(t.Id), t.Year);
         var confident = match.Score >= ConfidentScore;
         return new SourcePlan(TrackSource.Spotify, t.Id, tags, t.CoverUrl is null ? [] : [t.CoverUrl], match.Score,
             !confident, confident ? null : "Lower-confidence Spotify match; check it's the right song");

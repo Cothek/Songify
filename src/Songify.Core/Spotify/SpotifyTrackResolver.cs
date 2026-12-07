@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Songify.Core.Infrastructure;
@@ -12,55 +13,109 @@ namespace Songify.Core.Spotify;
 public sealed record SpotifyMatch(SpotifyTrack Track, double Score);
 
 /// <summary>
-/// Finds the Spotify track for a song without the Spotify API (which Free accounts can't use):
-/// Deezer search (keyless) gives the recording's ISRC, MusicBrainz maps the ISRC to Spotify links,
-/// and Spotify's oEmbed endpoint confirms the link is live. MusicBrainz has Spotify links for many
-/// popular songs but far from all, so a miss is common.
+/// Picks the song from the Spotify app's search results (see <see cref="ISpotifyRecorder"/>): the results give titles
+/// and artists, and Spotify's public track page adds the length, year and cover, so the version matching the video's
+/// length wins ("Get Lucky" the radio edit, not the 6-minute album version).
 /// </summary>
 public sealed partial class SpotifyTrackResolver(HttpClient http)
 {
-    private const int CandidatesToTry = 3;
+    /// <summary>Results whose track page is read; Spotify ranks the likely ones first.</summary>
+    private const int Shortlist = 5;
+    /// <summary>A result scored without its length may still reach the minimum once the length is known.</summary>
+    private static readonly double LengthLeeway = TrackMatcher.MaxDurationGain;
     private const double SameTitleThreshold = 0.8;
-    private const string MusicBrainzAgent = "Songify/1 ( https://github.com/Cothek/Songify )";
 
-    // MusicBrainz allows one request per second per client.
-    private static readonly TimeSpan MusicBrainzInterval = TimeSpan.FromSeconds(1.1);
-    private static readonly SemaphoreSlim MusicBrainzGate = new(1, 1);
-    private static DateTimeOffset _lastMusicBrainz = DateTimeOffset.MinValue;
-
-    public sealed record DeezerTrack(
-        string Title, string Artist, string? Album, long? AlbumId, int? DurationSeconds, string? Isrc, string? CoverUrl)
+    /// <summary>The best result scoring at least <paramref name="minScore"/>, or null when Spotify doesn't have the song.</summary>
+    public async Task<SpotifyMatch?> ChooseAsync(
+        ParsedTitle song, int? durationSeconds, double minScore, IReadOnlyList<SpotifySearchResult> results, CancellationToken ct)
     {
-        public MusicTrack ForScoring() => new("", Title, Artist, Artist, Album, DurationSeconds, CoverUrl);
+        var shortlist = results
+            .DistinctBy(r => r.Id)
+            .Select(r => (Result: r, Score: TrackMatcher.Score(song, null, ForScoring(r.Title, r.Artists, null))))
+            .Where(c => c.Score >= minScore - LengthLeeway)
+            .OrderByDescending(c => c.Score) // stable: Spotify's ranking breaks ties
+            .Take(Shortlist)
+            .ToList();
+
+        SpotifyMatch? best = null;
+        foreach (var (result, rowScore) in shortlist)
+        {
+            var details = await DetailsAsync(result.Id, ct);
+            if (details is { Playable: false }) continue; // not available here
+            var track = details?.Track ?? new SpotifyTrack(result.Id, result.Title, result.Artists, null, null, null);
+            var score = details is null ? rowScore
+                : TrackMatcher.Score(song, durationSeconds, ForScoring(track.Title, track.Artists, track.DurationSeconds));
+            if (score >= minScore && (best is null || score > best.Score)) best = new SpotifyMatch(track, score);
+        }
+        return best;
     }
 
-    /// <summary>Null when the song isn't on Deezer, scores below <paramref name="minScore"/>, or has no known Spotify link.</summary>
-    public async Task<SpotifyMatch?> FindAsync(ParsedTitle song, int? durationSeconds, double minScore, CancellationToken ct)
-    {
-        var json = await GetStringAsync($"https://api.deezer.com/search?q={Uri.EscapeDataString(song.Query)}&limit=10", null, ct);
-        var candidates = ParseDeezerSearch(json ?? "")
-            .Select(t => (Track: t, Score: TrackMatcher.Score(song, durationSeconds, t.ForScoring())))
-            .Where(c => c.Score >= minScore && c.Track.Isrc is not null)
-            .OrderByDescending(c => c.Score)
-            .Take(CandidatesToTry);
+    private static MusicTrack ForScoring(string title, IReadOnlyList<string> artists, int? durationSeconds) =>
+        new("", title, string.Join(", ", artists), artists.FirstOrDefault() ?? "", null, durationSeconds, null);
 
-        foreach (var (candidate, score) in candidates)
+    /// <summary>
+    /// The track's details from its public embed page, or null if they can't be read: the song is then chosen
+    /// without its length rather than not at all.
+    /// </summary>
+    private async Task<(SpotifyTrack Track, bool Playable)?> DetailsAsync(string id, CancellationToken ct)
+    {
+        try
         {
-            foreach (var id in await SpotifyIdsForIsrcAsync(candidate.Isrc!, ct))
-            {
-                if (!await IsLiveTrackAsync(id, candidate.Title, ct)) continue;
-                var year = await AlbumYearAsync(candidate.AlbumId, ct);
-                var track = new SpotifyTrack(id, candidate.Title, candidate.Artist, candidate.Album, year,
-                    candidate.DurationSeconds, candidate.CoverUrl);
-                return new SpotifyMatch(track, score);
-            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            using var response = await http.GetAsync($"https://open.spotify.com/embed/track/{id}", timeout.Token);
+            if (response.StatusCode == HttpStatusCode.NotFound) return null;
+            response.EnsureSuccessStatusCode();
+            var details = ParseEmbed(await response.Content.ReadAsStringAsync(timeout.Token));
+            if (details is null) AppLog.Warn($"Spotify's track page for {id} has no details Songify can read");
+            return details;
         }
-        return null;
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
+        {
+            AppLog.Warn($"Couldn't read Spotify's track page for {id} ({ex.Message})");
+            return null;
+        }
+    }
+
+    /// <summary>The track in an embed page's data (<c>__NEXT_DATA__</c>), and whether it plays here.</summary>
+    public static (SpotifyTrack Track, bool Playable)? ParseEmbed(string html)
+    {
+        var data = NextData().Match(html);
+        if (!data.Success) return null;
+        try
+        {
+            return ParseEntity(JsonNode.Parse(data.Groups[1].Value)?["props"]?["pageProps"]?["state"]?["data"]?["entity"]);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) // not JSON, or shaped differently
+        {
+            return null;
+        }
+    }
+
+    private static (SpotifyTrack Track, bool Playable)? ParseEntity(JsonNode? entity)
+    {
+        var uri = Text(entity, "uri");
+        var title = Text(entity, "name") ?? Text(entity, "title");
+        var artists = (entity?["artists"] as JsonArray ?? []).Select(a => Text(a, "name")).OfType<string>().ToList();
+        if (uri is null || !uri.StartsWith("spotify:track:", StringComparison.Ordinal) || title is null || artists.Count == 0)
+            return null;
+
+        var cover = (entity?["visualIdentity"]?["image"] as JsonArray ?? [])
+            .Select(i => (Url: Text(i, "url"), Width: Number(i, "maxWidth") ?? 0))
+            .Where(i => i.Url is not null)
+            .OrderByDescending(i => i.Width)
+            .Select(i => i.Url)
+            .FirstOrDefault();
+        var duration = Number(entity, "duration") is double ms ? (int?)Math.Round(ms / 1000) : null;
+        var track = new SpotifyTrack(uri["spotify:track:".Length..], title, artists,
+            ReleaseYear.FromDate(Text(entity?["releaseDate"], "isoString")), duration, cover);
+        var playable = entity?["isPlayable"] is not JsonValue p || !p.TryGetValue<bool>(out var plays) || plays;
+        return (track, playable);
     }
 
     /// <summary>
-    /// True when what Spotify reports as playing is <paramref name="track"/>. Spotify's titles can differ
-    /// from Deezer's ("Song - Radio Edit" vs "Song (Radio Edit)"), so compare core titles and lead artists.
+    /// True when what Spotify reports as playing is <paramref name="track"/>. Spotify's app and its track page can
+    /// word a title differently ("Song - Radio Edit" vs "Song (Radio Edit)"), so compare core titles and lead artists.
     /// </summary>
     public static bool IsSameSong(SpotifyTrack track, string? playingTitle, string? playingArtist)
     {
@@ -70,116 +125,10 @@ public sealed partial class SpotifyTrackResolver(HttpClient http)
                || TrackMatcher.ArtistSimilarity(playingArtist, track.Artist) >= SameTitleThreshold;
     }
 
-    public static IReadOnlyList<DeezerTrack> ParseDeezerSearch(string json)
-    {
-        if (JsonNode.Parse(json) is not JsonObject root || root["data"] is not JsonArray data) return [];
-        return data.OfType<JsonObject>()
-            .Select(t => new DeezerTrack(
-                Title: Text(t, "title") ?? "",
-                Artist: Text(t["artist"], "name") ?? "",
-                Album: Text(t["album"], "title"),
-                AlbumId: Number(t["album"], "id") is double id ? (long)id : null,
-                DurationSeconds: Number(t, "duration") is double secs ? (int)Math.Round(secs) : null,
-                Isrc: Text(t, "isrc"),
-                CoverUrl: Text(t["album"], "cover_xl")))
-            .Where(t => t.Title.Length > 0 && t.Artist.Length > 0)
-            .ToList();
-    }
-
-    /// <summary>Spotify track IDs linked from the MusicBrainz recordings with this ISRC.</summary>
-    public static IReadOnlyList<string> ParseSpotifyIds(string musicBrainzJson)
-    {
-        if (JsonNode.Parse(musicBrainzJson) is not JsonObject root || root["recordings"] is not JsonArray recordings) return [];
-        return recordings.OfType<JsonObject>()
-            .SelectMany(r => r["relations"] as JsonArray ?? [])
-            .Select(rel => Text(rel?["url"], "resource"))
-            .Select(url => url is null ? null : SpotifyTrackUrl().Match(url))
-            .Where(m => m is { Success: true })
-            .Select(m => m!.Groups[1].Value)
-            .Distinct()
-            .ToList();
-    }
-
-    private async Task<IReadOnlyList<string>> SpotifyIdsForIsrcAsync(string isrc, CancellationToken ct)
-    {
-        await MusicBrainzGate.WaitAsync(ct);
-        try
-        {
-            var wait = _lastMusicBrainz + MusicBrainzInterval - DateTimeOffset.Now;
-            if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
-            var json = await GetStringAsync(
-                $"https://musicbrainz.org/ws/2/isrc/{Uri.EscapeDataString(isrc)}?inc=url-rels&fmt=json", MusicBrainzAgent, ct);
-            return json is null ? [] : ParseSpotifyIds(json);
-        }
-        finally
-        {
-            _lastMusicBrainz = DateTimeOffset.Now;
-            MusicBrainzGate.Release();
-        }
-    }
-
-    /// <summary>MusicBrainz links can be stale; oEmbed only answers for tracks that still exist.</summary>
-    private async Task<bool> IsLiveTrackAsync(string id, string expectedTitle, CancellationToken ct)
-    {
-        var json = await GetStringAsync($"https://open.spotify.com/oembed?url={Uri.EscapeDataString(SpotifyTrack.Url(id))}", null, ct);
-        var title = json is null ? null : Text(JsonNode.Parse(json), "title");
-        return title is not null && IsSameTitle(title, expectedTitle);
-    }
-
     /// <summary>Same song title, ignoring "(feat. …)", "- Radio Edit" and similar suffixes.</summary>
     private static bool IsSameTitle(string a, string b) =>
         TextMatch.Similarity(TextMatch.CoreTitle(a), TextMatch.CoreTitle(b)) >= SameTitleThreshold;
 
-    /// <summary>The release year is a nice-to-have tag: any failure just means no year.</summary>
-    private async Task<int?> AlbumYearAsync(long? albumId, CancellationToken ct)
-    {
-        if (albumId is null) return null;
-        try
-        {
-            var json = await GetStringAsync($"https://api.deezer.com/album/{albumId}", null, ct);
-            var date = json is null ? null : Text(JsonNode.Parse(json), "release_date");
-            return ReleaseYear.FromDate(date);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException
-                                   || (ex is TaskCanceledException && !ct.IsCancellationRequested))
-        {
-            return null;
-        }
-    }
-
-    /// <summary>Waits before retrying a "busy" answer (MusicBrainz sends 503 when overloaded or rate-limited).</summary>
-    private static readonly TimeSpan[] BusyRetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(6)];
-
-    /// <summary>Body of a 2xx response, null for 404. Other failures throw, so an outage isn't mistaken for "not on Spotify".</summary>
-    private async Task<string?> GetStringAsync(string url, string? userAgent, CancellationToken ct)
-    {
-        try
-        {
-            for (var attempt = 0; ; attempt++)
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                if (userAgent is not null) request.Headers.UserAgent.ParseAdd(userAgent);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(20));
-                using var response = await http.SendAsync(request, timeout.Token);
-                if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.BadRequest) return null;
-                if (response.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.TooManyRequests
-                    && attempt < BusyRetryDelays.Length)
-                {
-                    await Task.Delay(BusyRetryDelays[attempt], ct);
-                    continue;
-                }
-                response.EnsureSuccessStatusCode();
-                return await response.Content.ReadAsStringAsync(timeout.Token);
-            }
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
-        {
-            AppLog.Warn($"Spotify lookup request failed: {new Uri(url).Host} ({ex.Message})");
-            throw new InvalidOperationException($"Spotify song lookup failed ({ex.Message}). Try again later.", ex);
-        }
-    }
-
-    [GeneratedRegex(@"^https?://open\.spotify\.com/track/([A-Za-z0-9]{22})")]
-    private static partial Regex SpotifyTrackUrl();
+    [GeneratedRegex("""<script id="__NEXT_DATA__" type="application/json">(.+?)</script>""", RegexOptions.Singleline)]
+    private static partial Regex NextData();
 }

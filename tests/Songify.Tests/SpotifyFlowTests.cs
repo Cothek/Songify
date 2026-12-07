@@ -26,28 +26,37 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     private sealed class FakeWeb : HttpMessageHandler
     {
         public Func<Uri, string> Respond { get; set; } = _ => "{}";
-        public Func<Uri, HttpStatusCode> Status { get; set; } = _ => HttpStatusCode.OK;
         public List<string> Hosts { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!;
             lock (Hosts) Hosts.Add(uri.Host);
-            return Task.FromResult(new HttpResponseMessage(Status(uri)) { Content = new StringContent(Respond(uri)) });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Respond(uri)) });
         }
     }
 
+    /// <summary>Fails every recording with what <paramref name="next"/> returns, after <see cref="Search"/> if set.</summary>
     private sealed class FakeRecorder(Func<Exception?> next) : ISpotifyRecorder
     {
         public int Calls { get; private set; }
         public RecordingOptions? LastOptions { get; private set; }
+        public List<SpotifySongRequest> Songs { get; } = [];
         public bool IsInstalled { get; init; } = true;
+        /// <summary>What the Spotify app's search lists; null: no search (the song isn't looked at).</summary>
+        public IReadOnlyList<SpotifySearchResult>? Search { get; init; }
         public void RecoverFromCrash() { }
-        public Task<string> RecordAsync(SpotifyTrack track, RecordingOptions options, string workDir,
+        public async Task<SpotifyRecording> RecordAsync(SpotifySongRequest song, RecordingOptions options, string workDir,
             Action<RecordingPhase> phase, CancellationToken ct)
         {
             Calls++;
             LastOptions = options;
+            Songs.Add(song);
+            if (Search is not null && song.Found is null)
+            {
+                phase(RecordingPhase.Searching);
+                if (await song.Choose(Search, ct) is null) throw new SpotifyRecordingException(SpotifyFailure.NotFound, "Not found on Spotify.");
+            }
             phase(RecordingPhase.Recording);
             throw next() ?? new InvalidOperationException("no recording in tests");
         }
@@ -62,12 +71,11 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
 
     private static (SpotifyJob Job, TrackRecord Track) Job()
     {
-        var track = new TrackRecord { VideoId = "abcdefghijk", OriginalTitle = "Daft Punk - Get Lucky", Status = TrackStatus.WaitingToRecord };
-        var spotify = new SpotifyTrack("118Opfz7qv2KA1g3Pmyk9T", "Get Lucky", "Daft Punk", null, null, 248, null);
-        var plan = new TrackProcessor.SourcePlan(TrackSource.Spotify, spotify.Id,
-            new TrackTags("Get Lucky", "Daft Punk", null, "Daft Punk", null), [], 0.9, false, null);
-        var job = new SpotifyJob(track, plan, new SpotifyMatch(spotify, 0.9), new ParsedTitle("Daft Punk", "Get Lucky", false));
-        return (job, track);
+        var track = new TrackRecord
+        {
+            VideoId = "abcdefghijk", OriginalTitle = "Daft Punk - Get Lucky", DurationSeconds = 248, Status = TrackStatus.WaitingToRecord,
+        };
+        return (new SpotifyJob(track, new ParsedTitle("Daft Punk", "Get Lucky", false)), track);
     }
 
     private static readonly AppSettings Settings = new() { RecordFromSpotify = true, AllowVideoFallback = false };
@@ -158,17 +166,6 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
         VideoId = "abcdefghijk", OriginalTitle = "Daft Punk - Get Lucky", DurationSeconds = 248, Status = TrackStatus.Matching,
     };
 
-    private static string SpotifyHas(Uri uri) => uri.Host switch
-    {
-        "api.deezer.com" when uri.AbsolutePath == "/search" => """
-            {"data":[{"title":"Get Lucky","isrc":"USQX91300809","duration":248,
-                      "artist":{"name":"Daft Punk"},"album":{"id":6575789,"title":"Random Access Memories"}}]}
-            """,
-        "musicbrainz.org" => """{"recordings":[{"relations":[{"url":{"resource":"https://open.spotify.com/track/2Foc5Q5nqNiosCNqttzHof"}}]}]}""",
-        "open.spotify.com" => """{"title":"Get Lucky"}""",
-        _ => "{}",
-    };
-
     /// <summary>YouTube Music's answer: the album track "Get Lucky" (4:08) with video ID <paramref name="videoId"/>.</summary>
     private static string YouTubeMusicHas(string videoId) => new JsonObject
     {
@@ -178,16 +175,68 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     }.ToJsonString();
 
     [Fact]
-    public async Task A_song_spotify_has_is_queued_to_record_without_asking_youtube_music()
+    public async Task With_spotify_recording_on_every_song_goes_to_the_recorder_which_looks_it_up()
     {
-        _web.Respond = SpotifyHas;
         var track = NewTrack();
 
         var job = await Processor(new FakeRecorder(() => null)).ProcessAsync(track, Settings, CancellationToken.None);
 
-        Assert.Equal("2Foc5Q5nqNiosCNqttzHof", job!.Match.Track.Id);
+        Assert.Same(track, job!.Track);
+        Assert.Null(job.Found);
         Assert.Equal(TrackStatus.WaitingToRecord, track.Status);
-        Assert.DoesNotContain("music.youtube.com", _web.Hosts);
+        Assert.Empty(_web.Hosts); // the Spotify app is searched later, by the recorder
+    }
+
+    [Fact]
+    public async Task A_song_spotify_does_not_have_goes_to_youtube()
+    {
+        var recorder = new FakeRecorder(() => null) { Search = [new("2dTdMZKVM5u3Hx9zDkoEJi", "Get Bloody (Get Lucky Parody)", ["Tobuscus"])] };
+        var (job, _) = Job();
+
+        var outcome = await Processor(recorder).RecordAsync(job, () => Settings, CancellationToken.None);
+
+        Assert.Equal("Daft Punk Get Lucky", recorder.Songs.Single().Query);
+        Assert.Equal(new RecordOutcome(FromYouTube: true, WhyNotSpotify: TrackProcessor.NotOnSpotify), outcome);
+        Assert.Null(job.Found);
+    }
+
+    [Fact]
+    public async Task A_song_found_on_spotify_is_not_searched_for_again_when_recording_is_retried()
+    {
+        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.DidNotPlay, "Spotify played \"Ad\" by Spotify instead."))
+        {
+            Search = [new("2Foc5Q5nqNiosCNqttzHof", "Get Lucky (Radio Edit)", ["Daft Punk", "Pharrell Williams", "Nile Rodgers"])],
+        };
+        _web.Respond = uri => uri.AbsolutePath == "/embed/track/2Foc5Q5nqNiosCNqttzHof"
+            ? SpotifyResolverTests.EmbedPage("2Foc5Q5nqNiosCNqttzHof", "Get Lucky (Radio Edit)", ["Daft Punk", "Pharrell Williams", "Nile Rodgers"], 247)
+            : "{}";
+        var processor = Processor(recorder);
+        var (job, track) = Job();
+
+        await processor.RecordAsync(job, () => Settings, CancellationToken.None);
+        Assert.Equal(TrackStatus.WaitingToRecord, track.Status); // tried again later
+        await processor.RecordAsync(job, () => Settings, CancellationToken.None);
+
+        Assert.Equal("2Foc5Q5nqNiosCNqttzHof", job.Found!.Track.Id);
+        Assert.Null(recorder.Songs[0].Found);
+        Assert.Same(job.Found, recorder.Songs[1].Found);
+    }
+
+    [Fact]
+    public async Task A_song_chosen_without_its_track_page_is_searched_for_again_next_time()
+    {
+        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.DidNotPlay, "Spotify played \"Ad\" by Spotify instead."))
+        {
+            Search = [new("2Foc5Q5nqNiosCNqttzHof", "Get Lucky (Radio Edit)", ["Daft Punk"])],
+        };
+        var processor = Processor(recorder);
+        var (job, _) = Job(); // the fake web has no track pages: the length stays unknown
+
+        await processor.RecordAsync(job, () => Settings, CancellationToken.None);
+        await processor.RecordAsync(job, () => Settings, CancellationToken.None);
+
+        Assert.Null(job.Found);
+        Assert.All(recorder.Songs, s => Assert.Null(s.Found));
     }
 
     [Fact]
@@ -195,9 +244,10 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     {
         var track = NewTrack();
 
-        Assert.Null(await Processor(new FakeRecorder(() => null)).ProcessAsync(track, Settings, CancellationToken.None));
+        Assert.Null(await Processor(new FakeRecorder(() => null)).ProcessAsync(track, Settings, CancellationToken.None,
+            new RecordOutcome(FromYouTube: true, WhyNotSpotify: TrackProcessor.NotOnSpotify)));
 
-        Assert.Equal(["api.deezer.com", "music.youtube.com"], _web.Hosts);
+        Assert.Equal(["music.youtube.com"], _web.Hosts);
         Assert.Equal(TrackStatus.Failed, track.Status);
         Assert.Equal("No YouTube Music results. Not found on Spotify. Saving the video's audio is turned off.", track.Note);
     }
@@ -209,18 +259,17 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     {
         _web.Respond = uri => uri.Host == "music.youtube.com" ? YouTubeMusicHas(youTubeMusicId) : "{}";
 
-        var choice = await Processor(new FakeRecorder(() => null)).ChooseSourceAsync(NewTrack(), Settings, null, CancellationToken.None);
+        var choice = await Processor(new FakeRecorder(() => null)).ChooseSourceAsync(NewTrack(), Settings,
+            new RecordOutcome(FromYouTube: true, WhyNotSpotify: TrackProcessor.NotOnSpotify), CancellationToken.None);
 
         var plan = Assert.IsType<TrackProcessor.SourcePlan>(choice);
         Assert.Equal((TrackSource.YouTubeMusic, youTubeMusicId, false, (string?)null), (plan.Source, plan.Id, plan.NeedsReview, plan.Note));
-        Assert.Contains("api.deezer.com", _web.Hosts); // Spotify was asked first
     }
 
     [Fact]
     public async Task A_song_handed_back_by_the_recorder_skips_spotify_and_keeps_why()
     {
-        _web.Respond = SpotifyHas; // Spotify has it, but recording it failed
-        var track = NewTrack();
+        var track = NewTrack(); // Spotify has it, but recording it failed
 
         await Processor(new FakeRecorder(() => null)).ProcessAsync(track, Settings, CancellationToken.None,
             new RecordOutcome(FromYouTube: true, WhyNotSpotify: "Spotify recording failed: no sound device"));
@@ -232,8 +281,7 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     [Fact]
     public async Task A_song_redone_from_youtube_music_skips_spotify_without_a_note_about_it()
     {
-        _web.Respond = SpotifyHas; // Spotify has it, but the user chose YouTube Music
-        var track = NewTrack();
+        var track = NewTrack(); // Spotify may have it, but the user chose YouTube Music
         track.SkipSpotify = true;
 
         Assert.Null(await Processor(new FakeRecorder(() => null)).ProcessAsync(track, Settings, CancellationToken.None));
@@ -265,18 +313,6 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
 
         Assert.Equal(["music.youtube.com"], _web.Hosts);
         Assert.Equal("No YouTube Music results. Saving the video's audio is turned off.", track.Note);
-    }
-
-    [Fact]
-    public async Task A_spotify_lookup_outage_fails_the_song_rather_than_settling_for_youtube()
-    {
-        _web.Status = uri => uri.Host == "api.deezer.com" ? HttpStatusCode.InternalServerError : HttpStatusCode.OK;
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            Processor(new FakeRecorder(() => null)).ProcessAsync(NewTrack(), Settings, CancellationToken.None));
-
-        Assert.StartsWith("Spotify song lookup failed", ex.Message);
-        Assert.DoesNotContain("music.youtube.com", _web.Hosts);
     }
 
     public void Dispose()

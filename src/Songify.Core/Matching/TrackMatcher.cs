@@ -11,6 +11,8 @@ public static partial class TrackMatcher
     private const double TitleWeight = 0.55;
     private const double ArtistWeight = 0.30;
     private const double DurationWeight = 0.15;
+    /// <summary>How much a known length can add to a score made without it (which counts it as half a match).</summary>
+    public const double MaxDurationGain = DurationWeight / 2;
     private const double VersionMismatchPenalty = 0.30;
     private const double SwappedPenalty = 0.05;
 
