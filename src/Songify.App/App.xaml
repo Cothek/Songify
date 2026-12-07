@@ -17,6 +17,7 @@
             <!-- Type scale (Fluent: caption 12, body 14, subtitle 20) -->
             <sys:Double x:Key="FontSmall">12</sys:Double>
             <sys:Double x:Key="FontBody">14</sys:Double>
+            <sys:Double x:Key="FontSubtitle">20</sys:Double>
 
             <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
 
@@ -62,6 +63,27 @@
                 <Setter Property="FontSize" Value="{StaticResource FontSmall}" />
                 <Setter Property="TextWrapping" Value="Wrap" />
                 <Setter Property="Margin" Value="0,4,0,0" />
+            </Style>
+
+            <!-- A button for what can't be undone. WPF UI's own Danger red (#F44336) is too light for white text
+                 (3.7:1); the theme's critical color is the one Windows uses, readable in light and dark. -->
+            <Style x:Key="DangerButton" TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="MouseOverBackground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                <Setter Property="MouseOverBorderBrush" Value="Transparent" />
+                <Setter Property="PressedBackground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                <Setter Property="PressedForeground" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}" />
+                <Setter Property="PressedBorderBrush" Value="Transparent" />
+                <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="Opacity" Value="0.9" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter Property="Opacity" Value="0.8" />
+                    </Trigger>
+                </Style.Triggers>
             </Style>
 
             <!-- Filter tabs above the track list (segmented look; WPF UI has no segmented control) -->

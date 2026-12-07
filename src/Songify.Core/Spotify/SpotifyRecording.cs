@@ -42,7 +42,7 @@ public enum RecordingPhase
 /// Record only after this long without keyboard/mouse input and with no other app playing sound;
 /// a recording the user interrupts is discarded and retried. Null: record right away.
 /// </param>
-/// <param name="StillWanted">False once the user turned Spotify recording off: the recorder gives up (<see cref="SpotifyFailure.TurnedOff"/>).</param>
+/// <param name="StillWanted">False once the user turned Spotify recording off or removed the song: the recorder gives up (<see cref="SpotifyFailure.TurnedOff"/>).</param>
 /// <param name="Held">True while an update waits to restart Songify: don't start recording (keep waiting).</param>
 public sealed record RecordingOptions(Func<TimeSpan?> RequiredIdle, Func<bool> StillWanted, Func<bool> Held);
 

@@ -161,6 +161,22 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
         Assert.False(recorder.LastOptions.Held()); // read live while the recorder waits
     }
 
+    [Fact]
+    public async Task A_song_taken_off_the_list_is_not_recorded()
+    {
+        var recorder = new FakeRecorder(() => null);
+        var wanted = true;
+
+        await Processor(recorder).RecordAsync(Job().Job, () => Settings, CancellationToken.None, wanted: () => wanted);
+        Assert.True(recorder.LastOptions!.StillWanted());
+        wanted = false;
+        Assert.False(recorder.LastOptions.StillWanted()); // read live while the recorder waits for the PC to be idle
+
+        var outcome = await Processor(recorder).RecordAsync(Job().Job, () => Settings, CancellationToken.None, wanted: () => false);
+        Assert.Equal(1, recorder.Calls); // the second never reached the recorder
+        Assert.Equal(RecordOutcome.TurnedOff, outcome);
+    }
+
     private static TrackRecord NewTrack() => new()
     {
         VideoId = "abcdefghijk", OriginalTitle = "Daft Punk - Get Lucky", DurationSeconds = 248, Status = TrackStatus.Matching,

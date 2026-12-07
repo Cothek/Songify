@@ -2,9 +2,6 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using Wpf.Ui.Controls;
-using MessageBox = System.Windows.MessageBox;
-using MessageBoxButton = System.Windows.MessageBoxButton;
-using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace Songify.App;
 
@@ -16,8 +13,7 @@ public partial class LevelVolumeWindow : FluentWindow
     {
         InitializeComponent();
         DataContext = viewModel;
-        viewModel.Confirm = question =>
-            MessageBox.Show(this, question, "Level volume", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
+        viewModel.Confirm = question => MessageWindow.Ask(this, question);
         var handle = new WindowInteropHelper(this).EnsureHandle();
         viewModel.Recycle = path => RecycleBin.Send(path, handle);
         Loaded += async (_, _) => await viewModel.ScanAsync();
