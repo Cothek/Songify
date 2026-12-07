@@ -9,7 +9,8 @@ using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 namespace Songify.Spotify;
 
 /// <summary>
-/// Records songs from the Spotify desktop app: opens <c>spotify:track:ID</c> (which plays it from the
+/// Records songs from the Spotify desktop app: finds the song with the app's own search (<see cref="SpotifySearch"/>),
+/// opens <c>spotify:track:ID</c> (which plays it from the
 /// start, even on Free), captures only Spotify's audio, and uses the Windows media session (what Spotify
 /// reports as playing) to tell the song from ads and whatever plays next. The PC's output is muted
 /// while recording; Spotify's own volume must stay at 100% because the capture follows it.
@@ -49,21 +50,34 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         }
     }
 
-    public async Task<string> RecordAsync(
-        SpotifyTrack track, RecordingOptions options, string workDir, Action<RecordingPhase> phase, CancellationToken ct)
+    public async Task<SpotifyRecording> RecordAsync(
+        SpotifySongRequest song, RecordingOptions options, string workDir, Action<RecordingPhase> phase, CancellationToken ct)
     {
         await _oneAtATime.WaitAsync(ct);
         try
         {
+            var match = song.Found;
             for (var interruptions = 0; ; )
             {
                 await WaitUntilIdleAsync(options, phase, ct);
+                if (match is null)
+                {
+                    // Once idle: the search brings Spotify to the front.
+                    phase(RecordingPhase.Searching);
+                    await EnsureSpotifyRunningAsync(ct);
+                    var results = await SpotifySearch.SearchAsync(song.Query, ct);
+                    match = await song.Choose(results, ct)
+                            ?? throw new SpotifyRecordingException(SpotifyFailure.NotFound, "Not found on Spotify.");
+                    AppLog.Info($"Found \"{song.Query}\" on Spotify: {match.Track.Artist} - {match.Track.Title} ({match.Score:0.00})");
+                    continue; // the search took a while: check again that the PC is idle and no update waits
+                }
+
                 phase(RecordingPhase.Recording);
-                var path = await RecordOnceAsync(track, abortOnInput: options.RequiredIdle() is not null, workDir, ct);
-                if (path is not null) return path;
+                var recorded = await RecordOnceAsync(match.Track, abortOnInput: options.RequiredIdle() is not null, workDir, ct);
+                if (recorded is { } done) return new SpotifyRecording(done.Path, match, done.Album, done.AlbumArtist);
                 if (++interruptions >= MaxInterruptions)
                     throw new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted by keyboard or mouse use.");
-                AppLog.Info($"Stopped recording \"{track.Title}\" because the PC is in use; it will be recorded once it's idle again");
+                AppLog.Info($"Stopped recording \"{match.Track.Title}\" because the PC is in use; it will be recorded once it's idle again");
             }
         }
         finally
@@ -84,9 +98,14 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         }
     }
 
-    /// <summary>The trimmed recording's path, or null when the user came back and the recording was dropped.</summary>
-    private async Task<string?> RecordOnceAsync(SpotifyTrack track, bool abortOnInput, string workDir, CancellationToken ct)
+    /// <summary>
+    /// The trimmed recording's path and the album Spotify reported, or null when the user came back and the
+    /// recording was dropped.
+    /// </summary>
+    private async Task<(string Path, string? Album, string? AlbumArtist)?> RecordOnceAsync(
+        SpotifyTrack track, bool abortOnInput, string workDir, CancellationToken ct)
     {
+        string? album = null, albumArtist = null;
         var spotifyPid = await EnsureSpotifyRunningAsync(ct);
         _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
         var inputAtStart = UserActivity.LastInputTick();
@@ -128,7 +147,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
             {
                 using (_mute.Mute())
                 {
-                    Process.Start(new ProcessStartInfo(track.Uri) { UseShellExecute = true })?.Dispose();
+                    SpotifyApp.Open(track.Uri);
                     var opened = Stopwatch.StartNew();
                     Stopwatch? playing = null;
                     (string? Title, string? Artist) seen = default;
@@ -163,7 +182,12 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                             continue;
                         }
 
-                        if (ours) reportedSeconds = Math.Max(reportedSeconds, now.EndSeconds);
+                        if (ours)
+                        {
+                            reportedSeconds = Math.Max(reportedSeconds, now.EndSeconds);
+                            album ??= now.Album;
+                            albumArtist ??= now.AlbumArtist;
+                        }
                         var expected = reportedSeconds > 0 ? reportedSeconds : track.DurationSeconds ?? 0;
                         if (!ours) nextChange = RecentEvent(Volatile.Read(ref lastEvent), capture.Blocks); // the next track, an ad, or stopped
                         else if (expected > 0 && playing.Elapsed.TotalSeconds > expected + EndGrace.TotalSeconds)
@@ -195,7 +219,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         ProcessCapture.Extract(capturePath, cut.Start, cut.End, output);
         File.Delete(capturePath);
         AppLog.Info($"Recorded \"{track.Title}\" from Spotify ({recorded:m\\:ss})");
-        return output;
+        return (output, album, albumArtist);
     }
 
     /// <summary>
@@ -209,7 +233,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         return lastEvent >= now - maxAge ? Math.Min(lastEvent, now) : Math.Max(0, now - onePoll);
     }
 
-    private readonly record struct NowPlaying(string? Title, string? Artist, bool Playing, double EndSeconds);
+    private readonly record struct NowPlaying(string? Title, string? Artist, string? Album, string? AlbumArtist, bool Playing, double EndSeconds);
 
     /// <summary>What Spotify reports; nothing when the session is gone (Spotify quit) or not answering.</summary>
     private static async Task<NowPlaying> ReadAsync(Session? session, CancellationToken ct)
@@ -220,7 +244,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
             var media = await session.TryGetMediaPropertiesAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
             var playing = session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             var end = session.GetTimelineProperties().EndTime.TotalSeconds;
-            return new NowPlaying(Blank(media.Title), Blank(media.Artist), playing, end);
+            return new NowPlaying(Blank(media.Title), Blank(media.Artist), Blank(media.AlbumTitle), Blank(media.AlbumArtist), playing, end);
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException or TimeoutException)
         {
@@ -240,12 +264,12 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
     /// <summary>The main Spotify process's ID (the first started; the rest are its helpers), starting the app if needed.</summary>
     private static async Task<int> EnsureSpotifyRunningAsync(CancellationToken ct)
     {
-        if (FindSpotify() is { } running) return running;
+        if (SpotifyApp.MainProcessId() is { } running) return running;
 
         AppLog.Info("Starting Spotify to record");
         try
         {
-            Process.Start(new ProcessStartInfo("spotify:") { UseShellExecute = true })?.Dispose();
+            SpotifyApp.Open("spotify:");
         }
         catch (Win32Exception)
         {
@@ -257,36 +281,12 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         while (deadline.Elapsed < StartTimeout)
         {
             await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
-            if (FindSpotify() is { } started)
+            if (SpotifyApp.MainProcessId() is { } started)
             {
                 await Task.Delay(StartSettle, ct); // signing in and loading
                 return started;
             }
         }
         throw new SpotifyRecordingException(SpotifyFailure.Unavailable, "Spotify didn't start.");
-    }
-
-    private static int? FindSpotify()
-    {
-        var processes = Process.GetProcessesByName("Spotify");
-        try
-        {
-            return processes
-                .Select(p => (p.Id, Start: StartTime(p)))
-                .Where(p => p.Start is not null)
-                .OrderBy(p => p.Start)
-                .Select(p => (int?)p.Id)
-                .FirstOrDefault();
-        }
-        finally
-        {
-            foreach (var p in processes) p.Dispose();
-        }
-    }
-
-    private static DateTime? StartTime(Process p)
-    {
-        try { return p.StartTime; }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { return null; } // exited
     }
 }

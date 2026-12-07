@@ -1,17 +1,39 @@
 namespace Songify.Core.Spotify;
 
-/// <summary>A Spotify track found for a playlist video. Tags come from Deezer's catalog (same ISRC).</summary>
+/// <summary>A Spotify track, with the details Spotify's public track page gives (not the album: the app reports it while playing).</summary>
 public sealed record SpotifyTrack(
-    string Id, string Title, string Artist, string? Album, int? Year, int? DurationSeconds, string? CoverUrl)
+    string Id, string Title, IReadOnlyList<string> Artists, int? Year, int? DurationSeconds, string? CoverUrl)
 {
     public string Uri => $"spotify:track:{Id}";
     public static string Url(string id) => $"https://open.spotify.com/track/{id}";
+
+    /// <summary>All artists, as Spotify lists them ("Daft Punk, Pharrell Williams, Nile Rodgers").</summary>
+    public string Artist => string.Join(", ", Artists);
+    public string LeadArtist => Artists.Count > 0 ? Artists[0] : "";
 }
+
+/// <summary>One song in the Spotify app's search results, in the order Spotify ranks them.</summary>
+public sealed record SpotifySearchResult(string Id, string Title, IReadOnlyList<string> Artists);
+
+/// <summary>
+/// The song to record. The recorder searches the Spotify app for <paramref name="Query"/> once the PC is idle (the
+/// search brings Spotify to the front) and lets <paramref name="Choose"/> pick from the results; null means Spotify
+/// doesn't have it. <paramref name="Found"/>: already chosen by an earlier attempt, so no search.
+/// </summary>
+public sealed record SpotifySongRequest(
+    string Query,
+    Func<IReadOnlyList<SpotifySearchResult>, CancellationToken, Task<SpotifyMatch?>> Choose,
+    SpotifyMatch? Found = null);
+
+/// <summary>A recording trimmed to the song, the track it is, and the album Spotify reported while playing it.</summary>
+public sealed record SpotifyRecording(string Path, SpotifyMatch Match, string? Album, string? AlbumArtist);
 
 public enum RecordingPhase
 {
     /// <summary>Waiting until nobody is using the PC (see <see cref="RecordingOptions.RequiredIdle"/>).</summary>
     WaitingForIdle,
+    /// <summary>Searching the Spotify app for the song.</summary>
+    Searching,
     Recording,
 }
 
@@ -28,6 +50,8 @@ public enum SpotifyFailure
 {
     /// <summary>The Spotify app isn't installed or didn't start.</summary>
     Unavailable,
+    /// <summary>Spotify's search has no song that matches.</summary>
+    NotFound,
     /// <summary>Spotify played something else or nothing (e.g. the Free daily limit). Worth retrying later.</summary>
     DidNotPlay,
     /// <summary>Keyboard or mouse use kept stopping the recording. Worth retrying later; other songs aren't affected.</summary>
@@ -43,7 +67,7 @@ public sealed class SpotifyRecordingException(SpotifyFailure failure, string mes
     public SpotifyFailure Failure { get; } = failure;
 }
 
-/// <summary>Plays a track in the Spotify desktop app and records it. Implemented in Songify.Spotify.</summary>
+/// <summary>Finds a song in the Spotify desktop app, plays it and records it. Implemented in Songify.Spotify.</summary>
 public interface ISpotifyRecorder
 {
     /// <summary>Undoes what a recording cut short by a crash left behind (the muted sound output). Call once at startup.</summary>
@@ -53,9 +77,9 @@ public interface ISpotifyRecorder
     bool IsInstalled { get; }
 
     /// <summary>
-    /// Records <paramref name="track"/> into a WAV file in <paramref name="workDir"/> and returns its path,
+    /// Finds the song (see <see cref="SpotifySongRequest"/>) and records it into a WAV file in <paramref name="workDir"/>,
     /// trimmed to the song. Recordings run one at a time. Throws <see cref="SpotifyRecordingException"/>.
     /// </summary>
-    Task<string> RecordAsync(
-        SpotifyTrack track, RecordingOptions options, string workDir, Action<RecordingPhase> phase, CancellationToken ct);
+    Task<SpotifyRecording> RecordAsync(
+        SpotifySongRequest song, RecordingOptions options, string workDir, Action<RecordingPhase> phase, CancellationToken ct);
 }

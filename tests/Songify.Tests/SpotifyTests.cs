@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Songify.Core.Audio;
 using Songify.Core.Matching;
 using Songify.Core.Models;
@@ -97,44 +98,132 @@ public class RecordingCutterTests
 public class SpotifyResolverTests
 {
     private static readonly SpotifyTrack GetLucky =
-        new("118Opfz7qv2KA1g3Pmyk9T", "Get Lucky (Radio Edit - feat. Pharrell Williams and Nile Rodgers)", "Daft Punk",
-            "Get Lucky", 2013, 248, null);
+        new("118Opfz7qv2KA1g3Pmyk9T", "Get Lucky (Radio Edit - feat. Pharrell Williams and Nile Rodgers)", ["Daft Punk"],
+            2013, 248, null);
 
-    [Fact]
-    public void Parses_deezer_search_results()
+    private const string AlbumVersion = "69kOkLUCkxIZYexIgSG8rq", RadioEdit = "2Foc5Q5nqNiosCNqttzHof", Karaoke = "1oS6VUidQDkkpN3FFHqIN2";
+
+    /// <summary>A Spotify embed page for a track, shaped like the real one (trimmed).</summary>
+    internal static string EmbedPage(string id, string title, string[] artists, int seconds, bool playable = true)
     {
-        const string json = """
-            {"data":[
-              {"id":66609426,"title":"Get Lucky (Radio Edit)","isrc":"USQX91300809","duration":248,
-               "artist":{"name":"Daft Punk"},"album":{"id":6575789,"title":"Get Lucky","cover_xl":"https://e/c.jpg"}},
-              {"id":1,"title":"","artist":{"name":"Nobody"}},
-              {"id":2,"title":"No ISRC","artist":{"name":"Someone"},"album":{}}
-            ],"total":3}
-            """;
-        var tracks = SpotifyTrackResolver.ParseDeezerSearch(json);
-
-        Assert.Equal(2, tracks.Count);
-        Assert.Equal(new SpotifyTrackResolver.DeezerTrack("Get Lucky (Radio Edit)", "Daft Punk", "Get Lucky", 6575789, 248,
-            "USQX91300809", "https://e/c.jpg"), tracks[0]);
-        Assert.Null(tracks[1].Isrc);
-        Assert.Empty(SpotifyTrackResolver.ParseDeezerSearch("""{"error":{"type":"Exception","code":4}}"""));
+        var entity = new JsonObject
+        {
+            ["type"] = "track", ["name"] = title, ["title"] = title, ["uri"] = $"spotify:track:{id}", ["id"] = id,
+            ["artists"] = new JsonArray(artists.Select(a => (JsonNode)new JsonObject { ["name"] = a, ["uri"] = "spotify:artist:x" }).ToArray()),
+            ["duration"] = seconds * 1000 + 371, ["isPlayable"] = playable,
+            ["releaseDate"] = new JsonObject { ["isoString"] = "2013-04-19T00:00:00Z" },
+            ["visualIdentity"] = new JsonObject
+            {
+                ["image"] = new JsonArray(
+                    new JsonObject { ["url"] = "https://i/300", ["maxWidth"] = 300 },
+                    new JsonObject { ["url"] = "https://i/640", ["maxWidth"] = 640 },
+                    new JsonObject { ["url"] = "https://i/64", ["maxWidth"] = 64 }),
+            },
+        };
+        var data = new JsonObject
+        {
+            ["props"] = new JsonObject { ["pageProps"] = new JsonObject { ["state"] = new JsonObject { ["data"] = new JsonObject { ["entity"] = entity } } } },
+            ["page"] = "/track/[id]",
+        };
+        return $"""<html><body><div id="__next"></div><script id="__NEXT_DATA__" type="application/json">{data.ToJsonString()}</script></body></html>""";
     }
 
     [Fact]
-    public void Parses_spotify_ids_from_musicbrainz_relations()
+    public void Reads_a_track_from_its_embed_page()
     {
-        const string json = """
-            {"isrc":"USUG11904206","recordings":[
-              {"relations":[{"url":{"resource":"https://open.spotify.com/track/0sf12qNH5qcw8qpgymFOqD"}},
-                            {"url":{"resource":"https://www.deezer.com/track/1"}}]},
-              {"relations":[{"url":{"resource":"https://open.spotify.com/track/0sf12qNH5qcw8qpgymFOqD"}},
-                            {"url":{"resource":"https://open.spotify.com/track/6qYkmqFsXbj8CQjAdbYz07?si=x"}},
-                            {"url":{"resource":"https://open.spotify.com/album/6qYkmqFsXbj8CQjAdbYz07"}}]},
-              {}
-            ]}
-            """;
-        Assert.Equal(["0sf12qNH5qcw8qpgymFOqD", "6qYkmqFsXbj8CQjAdbYz07"], SpotifyTrackResolver.ParseSpotifyIds(json));
-        Assert.Empty(SpotifyTrackResolver.ParseSpotifyIds("""{"error":"Not Found"}"""));
+        var (track, playable) = SpotifyTrackResolver.ParseEmbed(
+            EmbedPage(RadioEdit, "Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]", ["Daft Punk", "Pharrell Williams", "Nile Rodgers"], 247))!.Value;
+
+        Assert.True(playable);
+        Assert.Equal((RadioEdit, "Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]", 2013, 247, "https://i/640"),
+            (track.Id, track.Title, track.Year, track.DurationSeconds, track.CoverUrl));
+        Assert.Equal("Daft Punk, Pharrell Williams, Nile Rodgers", track.Artist);
+        Assert.Equal("Daft Punk", track.LeadArtist);
+        Assert.Null(SpotifyTrackResolver.ParseEmbed("<html>no data</html>"));
+        Assert.Null(SpotifyTrackResolver.ParseEmbed("""<script id="__NEXT_DATA__" type="application/json">{"props":{}}</script>"""));
+    }
+
+    private static SpotifySearchResult Result(string id, string title, params string[] artists) => new(id, title, artists);
+
+    /// <summary>What the Spotify app lists for "Daft Punk Get Lucky": the album version first.</summary>
+    private static readonly SpotifySearchResult[] GetLuckyResults =
+    [
+        Result(AlbumVersion, "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "Daft Punk", "Pharrell Williams", "Nile Rodgers"),
+        Result(Karaoke, "Get Lucky (Karaoke Version) - Originally Performed By Daft Punk", "Philadelphia Brothers"),
+        Result(RadioEdit, "Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]", "Daft Punk", "Pharrell Williams", "Nile Rodgers"),
+    ];
+
+    private static string GetLuckyPages(int call, Uri uri) => uri.AbsolutePath switch
+    {
+        "/embed/track/" + AlbumVersion => EmbedPage(AlbumVersion, "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", ["Daft Punk", "Pharrell Williams", "Nile Rodgers"], 369),
+        "/embed/track/" + RadioEdit => EmbedPage(RadioEdit, "Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]", ["Daft Punk", "Pharrell Williams", "Nile Rodgers"], 247),
+        _ => throw new HttpRequestException($"unexpected {uri}"),
+    };
+
+    private static readonly ParsedTitle Video = new("Daft Punk", "Get Lucky", false);
+
+    [Fact]
+    public async Task The_version_as_long_as_the_video_wins_over_spotifys_top_result()
+    {
+        var asked = new List<string>();
+        var resolver = new SpotifyTrackResolver(new HttpClient(new FakeHttp((call, uri) => { asked.Add(uri.AbsolutePath); return Page(GetLuckyPages(call, uri)); })));
+
+        var match = await resolver.ChooseAsync(Video, 248, 0.7, GetLuckyResults, default);
+
+        Assert.Equal(RadioEdit, match!.Track.Id);
+        Assert.Equal(247, match.Track.DurationSeconds);
+        Assert.DoesNotContain("/embed/track/" + Karaoke, asked); // another artist's version isn't worth a look
+    }
+
+    [Fact]
+    public async Task Without_track_pages_the_song_is_still_chosen_by_title_and_artist()
+    {
+        var resolver = new SpotifyTrackResolver(new HttpClient(new FakeHttp((_, _) => throw new HttpRequestException("No such host is known."))));
+
+        var match = await resolver.ChooseAsync(Video, 248, 0.7, GetLuckyResults, default);
+
+        Assert.Equal(AlbumVersion, match!.Track.Id); // Spotify's ranking decides
+        Assert.Equal(["Daft Punk", "Pharrell Williams", "Nile Rodgers"], match.Track.Artists);
+        Assert.Null(match.Track.DurationSeconds);
+    }
+
+    [Fact]
+    public async Task A_song_spotify_lists_only_by_others_or_cannot_play_is_not_found()
+    {
+        var notPlayable = new SpotifyTrackResolver(new HttpClient(new FakeHttp((_, uri) =>
+            Page(EmbedPage(uri.Segments[^1], "Get Lucky", ["Daft Punk"], 248, playable: false)))));
+        Assert.Null(await notPlayable.ChooseAsync(Video, 248, 0.7, [Result(RadioEdit, "Get Lucky", "Daft Punk")], default));
+
+        var resolver = new SpotifyTrackResolver(new HttpClient(new FakeHttp((_, uri) => throw new HttpRequestException($"unexpected {uri}"))));
+        Assert.Null(await resolver.ChooseAsync(Video, 248, 0.7, [GetLuckyResults[1]], default));
+        Assert.Null(await resolver.ChooseAsync(Video, 248, 0.7, [], default));
+    }
+
+    private static HttpResponseMessage Page(string html) => new(System.Net.HttpStatusCode.OK) { Content = new StringContent(html) };
+
+    [Fact]
+    public void An_embed_page_shaped_differently_has_no_track()
+    {
+        Assert.Null(SpotifyTrackResolver.ParseEmbed("""<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"uri":"spotify:track:x","name":"x","artists":{"name":"a"}}}}}}}</script>"""));
+        Assert.Null(SpotifyTrackResolver.ParseEmbed("""<script id="__NEXT_DATA__" type="application/json">{"props":[1,2]}</script>"""));
+    }
+
+    [Fact]
+    public void A_recording_is_tagged_from_the_track_page_and_what_spotify_played()
+    {
+        var track = new SpotifyTrack(RadioEdit, "Get Lucky (Radio Edit)", ["Daft Punk", "Pharrell Williams"], 2013, 248, "https://i/640");
+
+        var plan = TrackProcessor.SpotifyPlan(new SpotifyRecording("x.wav", new SpotifyMatch(track, 0.95), "Get Lucky", "Daft Punk"));
+
+        Assert.Equal(new TrackTags("Get Lucky (Radio Edit)", "Daft Punk, Pharrell Williams", "Get Lucky", "Daft Punk",
+            "https://open.spotify.com/track/" + RadioEdit, 2013), plan.Tags);
+        Assert.Equal((TrackSource.Spotify, RadioEdit, false, (string?)null), (plan.Source, plan.Id, plan.NeedsReview, plan.Note));
+        Assert.Equal(["https://i/640"], plan.CoverUrls);
+
+        var compilation = TrackProcessor.SpotifyPlan(new SpotifyRecording("x.wav", new SpotifyMatch(track, 0.95), "Now 85", "Various Artists"));
+        Assert.Equal("Various Artists", compilation.Tags.AlbumArtist);
+        var unknown = TrackProcessor.SpotifyPlan(new SpotifyRecording("x.wav", new SpotifyMatch(track, 0.75), null, null));
+        Assert.Equal(("Daft Punk", true), (unknown.Tags.AlbumArtist, unknown.NeedsReview));
     }
 
     [Theory]
@@ -185,4 +274,51 @@ public class SpotifyOutputTests
     [InlineData(TrackStatus.Recording)]
     public void Recording_statuses_count_as_in_progress_so_a_restart_requeues_them(TrackStatus status) =>
         Assert.True(new TrackRecord { VideoId = "x", OriginalTitle = "x", Status = status }.IsInProgress);
+}
+
+public class SpotifySearchPageTests
+{
+    private static SpotifySearchPage Page(string title, params string[] ids) =>
+        new(title, ids.Select(id => new SpotifySearchResult(id, "t", ["a"])).ToList());
+
+    private static readonly SpotifySearchPage Before = Page("Search for Daft+Punk | Spotify", "a", "b");
+    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(1), Later = SpotifySearchPage.SameResultsAfter + TimeSpan.FromSeconds(1);
+
+    [Fact]
+    public void New_results_under_a_new_title_are_ready_once_they_hold_still()
+    {
+        var now = Page("Search for Queen | Spotify", "c", "d");
+        Assert.False(SpotifySearchPage.IsReady(Before, now, lastIds: null, false, Soon)); // just appeared
+        Assert.True(SpotifySearchPage.IsReady(Before, now, lastIds: "c,d", false, Soon));
+    }
+
+    [Fact]
+    public void The_previous_searchs_results_under_the_new_title_are_not_taken_at_once()
+    {
+        var stale = Page("Search for Queen | Spotify", "a", "b"); // retitled, not refilled yet
+        Assert.False(SpotifySearchPage.IsReady(Before, stale, "a,b", false, Soon));
+        Assert.True(SpotifySearchPage.IsReady(Before, stale, "a,b", false, Later)); // another query, same songs
+    }
+
+    [Fact]
+    public void The_same_search_again_is_taken_after_a_while()
+    {
+        Assert.False(SpotifySearchPage.IsReady(Before, Before, "a,b", sameQueryAsBefore: true, Soon));
+        Assert.True(SpotifySearchPage.IsReady(Before, Before, "a,b", sameQueryAsBefore: true, Later));
+    }
+
+    [Fact]
+    public void A_page_spotify_did_not_change_is_never_taken_for_another_search()
+    {
+        Assert.False(SpotifySearchPage.IsReady(Before, Before, "a,b", sameQueryAsBefore: false, Later));
+    }
+
+    [Fact]
+    public void Without_a_window_before_the_search_results_are_taken_after_a_while()
+    {
+        var now = Page("Search for Queen | Spotify", "c");
+        Assert.False(SpotifySearchPage.IsReady(null, now, "c", false, Soon));
+        Assert.True(SpotifySearchPage.IsReady(null, now, "c", false, Later));
+        Assert.False(SpotifySearchPage.IsReady(null, Page("Search for Queen | Spotify"), "", false, Later)); // no songs
+    }
 }
