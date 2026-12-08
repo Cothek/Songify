@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows.Data;
 using System.Windows.Threading;
@@ -504,6 +503,15 @@ public sealed partial class MainViewModel : ObservableObject
         Shell.Open(OutputFolder);
     }
 
+    /// <summary>Opens the folder of Songify's log (songify.log, selected), for troubleshooting.</summary>
+    [RelayCommand]
+    private void OpenLogFolder()
+    {
+        if (AppLog.FilePath is not { } log) return;
+        if (File.Exists(log)) Shell.ShowInFolder(log);
+        else if (Path.GetDirectoryName(log) is { } folder && Directory.Exists(folder)) Shell.Open(folder);
+    }
+
     // Failed only: saved songs use Redo, which moves the old file out of the way first.
     private bool CanRetrySelected() => SelectedTracks.Any(t => t.Status == TrackStatus.Failed);
 
@@ -646,8 +654,7 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ShowInFolder(TrackRecord? track)
     {
-        if (track?.FilePath is { } path && File.Exists(path))
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+        if (track?.FilePath is { } path && File.Exists(path)) Shell.ShowInFolder(path);
     }
 
     [RelayCommand]

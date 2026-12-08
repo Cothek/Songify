@@ -372,6 +372,39 @@ public class SpotifySearchPageTests
         Assert.False(SpotifySearchPage.IsReady(null, Page("Search for Queen | Spotify"), "", false, Later)); // no songs
     }
 
+    [Fact]
+    public void While_a_song_plays_the_search_box_tells_search_pages_apart()
+    {
+        // Spotify then titles every page with the song, so only the search box changes with the search.
+        const string playing = "Motion Sickness • Phoebe Bridgers";
+        var before = new SpotifySearchPage(playing, [new("a", "t", ["a"])], "Daft+Punk+Get+Lucky");
+        var now = new SpotifySearchPage(playing, [new("c", "t", ["a"])], "Yumi+Zouma+In+Camera");
+        Assert.True(now.IsSearchFor("Yumi Zouma In Camera"));
+        Assert.True(SpotifySearchPage.ProvesSearch(before, now));
+        Assert.True(SpotifySearchPage.IsReady(before, now, "c", false, Soon));
+        // The same search, paused (titled for the page) or playing, is the same page.
+        Assert.Equal(Page("Search for Yumi+Zouma+In+Camera | Spotify").Shows, now.Shows);
+        // Off a search page the box is empty, and the title tells pages apart as before.
+        Assert.Equal(playing, new SpotifySearchPage(playing, [], "").Shows);
+    }
+
+    [Fact]
+    public void The_next_song_starting_doesnt_make_the_same_search_a_new_page()
+    {
+        var before = new SpotifySearchPage("Song A • X", [new("a", "t", ["a"])], "Queen");
+        var now = new SpotifySearchPage("Song B • Y", [new("c", "t", ["a"])], "Queen");
+        Assert.False(SpotifySearchPage.ProvesSearch(before, now));
+        Assert.False(SpotifySearchPage.IsReady(before, now, "c", sameQueryAsBefore: true, Soon));
+        Assert.True(SpotifySearchPage.IsReady(before, now, "c", sameQueryAsBefore: true, Later));
+    }
+
+    [Fact]
+    public void Reloading_a_suspect_search_while_a_song_plays_reads_its_case_from_the_search_box()
+    {
+        var stale = new SpotifySearchPage("Song • Artist", [new("a", "t", ["a"]), new("b", "t", ["a"])], "queen+bohemian+rhapsody");
+        Assert.Equal(("QUEEN BOHEMIAN RHAPSODY", false), SpotifySearchPage.Plan(stale, "Queen Bohemian Rhapsody", "Queen Bohemian Rhapsody", "a,b"));
+    }
+
     [Theory] // as Spotify 1.312 titles them
     [InlineData("Search for Rick+Astley+Never+Gonna+Give+You+Up | Spotify", "Rick Astley Never Gonna Give You Up")]
     [InlineData("Search for Guns%2BN'%2BRoses%2BSweet%2BChild%2BO'%2BMine%2C%2B%26%2BBeyoncé%2B100% | Spotify", "Guns N' Roses Sweet Child O' Mine, & Beyoncé 100%")]
