@@ -88,6 +88,8 @@ public sealed class TrackProcessor(
     internal const string InLineNote = "Waiting its turn: Spotify records one song at a time";
     /// <summary>A recording held back while an update waits to restart Songify.</summary>
     internal const string UpdateNote = "Recorded after Songify restarts for its update";
+    /// <summary>The next song while the user paused recording.</summary>
+    internal const string PausedNote = "Recording from Spotify is paused. Click the play button above the list to resume.";
 
     /// <summary>
     /// Processes a track the caller has already claimed (Status = Matching). Returns a job for
@@ -117,7 +119,9 @@ public sealed class TrackProcessor(
     /// job then, so one such song doesn't hold up the others. If Spotify can't record the song (or recording was turned
     /// off), says to take it from YouTube; the caller hands it back to the download workers with this outcome, so
     /// downloads don't hold up recordings. <paramref name="settings"/> is read live: a job may wait for days.
-    /// While <paramref name="held"/> is true (an update waits to restart), a recording doesn't start. Once
+    /// While <paramref name="held"/> is true (an update waits to restart), a recording doesn't start. While the user
+    /// paused recording (<see cref="AppSettings.SpotifyRecordingPaused"/>), one doesn't start either, and one under way
+    /// stops and is recorded again once resumed. Once
     /// <paramref name="wanted"/> is false (the song was taken off the list), it's handled as if recording were turned off.
     /// </summary>
     public async Task<RecordOutcome> RecordAsync(
@@ -125,6 +129,7 @@ public sealed class TrackProcessor(
     {
         var track = job.Track;
         bool StillWanted() => settings().RecordFromSpotify && (wanted?.Invoke() ?? true);
+        bool Paused() => settings().SpotifyRecordingPaused;
         if (!StillWanted() || spotifyRecorder is null)
             return RecordOutcome.TurnedOff; // while the job was waiting
 
@@ -134,7 +139,8 @@ public sealed class TrackProcessor(
             var options = new RecordingOptions(
                 () => settings() is { SpotifyOnlyWhenIdle: true } s ? TimeSpan.FromMinutes(s.SpotifyIdleMinutes) : null,
                 StillWanted,
-                held ?? (() => false));
+                held ?? (() => false),
+                Paused);
             void OnPhase(RecordingPhase phase, string? inUse)
             {
                 track.Status = phase switch
@@ -144,7 +150,7 @@ public sealed class TrackProcessor(
                     _ => TrackStatus.WaitingToRecord,
                 };
                 track.Note = phase != RecordingPhase.WaitingForIdle ? null
-                    : inUse is null ? UpdateNote
+                    : inUse is null ? Paused() ? PausedNote : UpdateNote
                     : $"{(job.Found is null ? "Looked up and recorded" : "Recorded")} in Spotify once this PC has been idle for {settings().SpotifyIdleMinutes} min. Waiting because {inUse}.";
             }
             var song = new SpotifySongRequest(job.Parsed.Query, async (results, c) =>

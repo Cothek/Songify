@@ -116,6 +116,22 @@
                 </Setter>
             </Style>
 
+            <!-- An icon-only button in a toolbar: needs a ToolTip and an AutomationProperties.Name, the tooltip also
+                 shown while disabled so its icon can still be explained. -->
+            <Style x:Key="ToolbarIconButton" TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                <Setter Property="Appearance" Value="Transparent" />
+                <Setter Property="Padding" Value="8" />
+                <Setter Property="Margin" Value="4,0,0,0" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+                <Setter Property="FocusVisualStyle" Value="{StaticResource DefaultControlFocusVisualStyle}" />
+                <Style.Resources>
+                    <!-- WPF UI's template fills a disabled button, which made it look more prominent than the enabled ones -->
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent" />
+                </Style.Resources>
+            </Style>
+
             <!-- A list row that works like navigation (the playlist list): a subtle fill and an accent pill on the
                  selected row. ListBoxItem's own accent fill is too strong for a list that always has a selection. -->
             <Style x:Key="NavItem" TargetType="ListBoxItem">

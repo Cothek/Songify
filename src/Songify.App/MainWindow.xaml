@@ -315,13 +315,34 @@
                                          IsChecked="{Binding Filter, Converter={x:Static local:EnumMatch.Instance}, ConverterParameter={x:Static local:TrackFilter.Pending}}"
                                          Content="{Binding PendingCount}" ContentStringFormat="In progress {0}" />
                         </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal">
-                            <ui:Button Content="Check playlists now" Margin="0,0,8,0" Command="{Binding CheckNowCommand}" />
-                            <ui:Button Content="Try again" Command="{Binding RetrySelectedCommand}"
-                                       ToolTip="Process the selected failed songs again" />
-                            <ui:Button Content="Open save folder" Margin="8,0,0,0" Command="{Binding OpenOutputFolderCommand}" />
-                            <ui:Button Content="Level volume…" Margin="8,0,0,0" Command="{Binding LevelVolumeCommand}"
-                                       ToolTip="Make the songs in a folder play equally loud" />
+                        <!-- Icon buttons: the tooltip says what each does, and is its name for screen readers. -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button Command="{Binding TogglePauseRecordingCommand}"
+                                       ToolTip="{Binding PauseRecordingTip}" AutomationProperties.Name="{Binding PauseRecordingLabel}"
+                                       Visibility="{Binding CanPauseRecording, Converter={StaticResource BoolToVisibility}}">
+                                <ui:Button.Style>
+                                    <Style TargetType="ui:Button" BasedOn="{StaticResource ToolbarIconButton}">
+                                        <Setter Property="Icon" Value="{ui:SymbolIcon Pause20}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SpotifyRecordingPaused}" Value="True">
+                                                <Setter Property="Icon" Value="{ui:SymbolIcon Play20}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ui:Button.Style>
+                            </ui:Button>
+                            <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon ArrowSync20}"
+                                       ToolTip="Check playlists now for new songs" AutomationProperties.Name="Check playlists now"
+                                       Command="{Binding CheckNowCommand}" />
+                            <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon ArrowClockwise20}"
+                                       ToolTip="Try again: process the selected failed songs again" AutomationProperties.Name="Try again"
+                                       Command="{Binding RetrySelectedCommand}" />
+                            <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon FolderOpen20}"
+                                       ToolTip="Open the save folder" AutomationProperties.Name="Open save folder"
+                                       Command="{Binding OpenOutputFolderCommand}" />
+                            <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon SpeakerEdit20}"
+                                       ToolTip="Level volume: make the songs in a folder play equally loud" AutomationProperties.Name="Level volume"
+                                       Command="{Binding LevelVolumeCommand}" />
                         </StackPanel>
                     </Grid>
                 </StackPanel>

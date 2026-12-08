@@ -118,14 +118,37 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
             SetProperty(ref _recordFromSpotify, value);
+            if (value && !_loading) SpotifyRecordingPaused = false; // turned on to record: not still paused from before
             OnPropertyChanged(nameof(FormatHint));
             OnPropertyChanged(nameof(SpotifyMissingNote));
             OnPropertyChanged(nameof(SourcesSummary));
             OnPropertyChanged(nameof(SourcesSummarySpoken));
+            OnPropertyChanged(nameof(CanPauseRecording));
             RedoFromYouTubeMusicCommand.NotifyCanExecuteChanged();
             PushSettings();
         }
     }
+
+    /// <summary>The Pause/Resume recording button shows while Songify records from Spotify.</summary>
+    public bool CanPauseRecording => RecordFromSpotify && !_service.SpotifyMissing;
+
+    /// <summary>
+    /// The user paused Spotify recording: the song being recorded stops (it's recorded again later) and none starts
+    /// until resumed. New songs wait too (they're looked up in Spotify first); only ones headed to YouTube still download.
+    /// </summary>
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseRecordingLabel), nameof(PauseRecordingTip),
+         nameof(SourcesSummary), nameof(SourcesSummarySpoken))]
+    private bool _spotifyRecordingPaused;
+
+    public string PauseRecordingLabel => SpotifyRecordingPaused ? "Resume recording" : "Pause recording";
+    public string PauseRecordingTip => SpotifyRecordingPaused
+        ? "Resume recording from Spotify"
+        : "Pause recording from Spotify. A song being recorded is recorded again when you resume.";
+
+    partial void OnSpotifyRecordingPausedChanged(bool value) => PushSettings();
+
+    [RelayCommand]
+    private void TogglePauseRecording() => SpotifyRecordingPaused = !SpotifyRecordingPaused;
 
     /// <summary>The sidebar's one-line account of how songs are saved, e.g. "MP3 320 kbps · −14 LUFS".</summary>
     public string SavingSummary =>
@@ -145,7 +168,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private IEnumerable<string> SourceNames()
     {
-        if (RecordFromSpotify) yield return _service.SpotifyMissing ? "Spotify (not installed)" : "Spotify";
+        if (RecordFromSpotify) yield return _service.SpotifyMissing ? "Spotify (not installed)" : SpotifyRecordingPaused ? "Spotify (paused)" : "Spotify";
         yield return "YouTube Music";
         if (AllowVideoFallback) yield return "the video";
     }
@@ -184,6 +207,7 @@ public sealed partial class MainViewModel : ObservableObject
         LevelTarget = LevelVolumeViewModel.TargetFor(s.LevelTargetLufs);
         RecordFromSpotify = s.RecordFromSpotify;
         SpotifyOnlyWhenIdle = s.SpotifyOnlyWhenIdle;
+        SpotifyRecordingPaused = s.SpotifyRecordingPaused;
         // A hand-edited value outside the list would leave the box blank: show the nearest choice.
         SpotifyIdleMinutes = IdleMinuteOptions.MinBy(m => Math.Abs(m - s.SpotifyIdleMinutes));
         Theme = s.Theme;
@@ -386,6 +410,7 @@ public sealed partial class MainViewModel : ObservableObject
             s.AllowVideoFallback = AllowVideoFallback;
             s.LevelOnSave = LevelOnSave;
             s.RecordFromSpotify = RecordFromSpotify;
+            s.SpotifyRecordingPaused = SpotifyRecordingPaused;
             s.SpotifyOnlyWhenIdle = SpotifyOnlyWhenIdle;
             s.SpotifyIdleMinutes = SpotifyIdleMinutes;
             s.Theme = Theme;

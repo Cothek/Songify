@@ -18,6 +18,7 @@ namespace Songify.Spotify;
 public sealed class SpotifyRecorder : ISpotifyRecorder
 {
     private static readonly TimeSpan IdlePoll = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan HeldPoll = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan StartSettle = TimeSpan.FromSeconds(8);
@@ -68,9 +69,16 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         try
         {
             var match = song.Found;
+            var interrupted = false;
             for (var interruptions = 0; ; )
             {
-                await WaitUntilIdleAsync(options, phase, ct);
+                var pausedMeanwhile = await WaitUntilIdleAsync(options, phase, ct);
+                // Interrupted by PC use, or moved back from another device: try again, a few times. A stop because the
+                // user paused recording is no failure. It's counted only once the wait shows whether they did: with
+                // "only while I'm away", reaching for the pause button stops the recording before the click.
+                if (interrupted && !pausedMeanwhile && ++interruptions >= MaxInterruptions)
+                    throw new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted.");
+                interrupted = false;
                 if (match is null)
                 {
                     // Once idle: the search brings Spotify to the front.
@@ -85,11 +93,9 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                 }
 
                 phase(RecordingPhase.Recording, null);
-                var recorded = await RecordOnceAsync(match.Track, abortOnInput: options.RequiredIdle() is not null, workDir, ct);
+                var recorded = await RecordOnceAsync(match.Track, abortOnInput: options.RequiredIdle() is not null, options.Paused, workDir, ct);
                 if (recorded is { } done) return new SpotifyRecording(done.Path, match, done.Album, done.AlbumArtist);
-                // Interrupted by PC use, or moved back from another device: try again.
-                if (++interruptions >= MaxInterruptions)
-                    throw new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted.");
+                interrupted = true;
             }
         }
         finally
@@ -98,35 +104,49 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         }
     }
 
-    private static async Task WaitUntilIdleAsync(RecordingOptions options, Action<RecordingPhase, string?> phase, CancellationToken ct)
+    /// <summary>Waits while the PC is in use, an update is held or recording is paused; true if it was paused meanwhile.</summary>
+    private static async Task<bool> WaitUntilIdleAsync(RecordingOptions options, Action<RecordingPhase, string?> phase, CancellationToken ct)
     {
-        (string? InUse, TimeSpan? Idle)? shown = null;
+        (string? InUse, TimeSpan? Idle, bool Paused)? shown = null;
+        var wasPaused = false;
+        string? inUse = null;
+        Stopwatch? sinceIdleCheck = null;
         while (true)
         {
             if (!options.StillWanted())
                 throw new SpotifyRecordingException(SpotifyFailure.TurnedOff, "Recording from Spotify was turned off.");
-            var held = options.Held();
+            var paused = options.Paused();
+            wasPaused |= paused;
+            var held = options.Held() || paused;
             var required = options.RequiredIdle();
-            var inUse = held || required is not { } idle ? null : UserActivity.InUse(idle);
-            if (!held && inUse is null) return;
-            // Again when the reason or the idle setting the note names changes.
-            if (shown != (inUse, required)) phase(RecordingPhase.WaitingForIdle, inUse);
-            shown = (inUse, required);
-            await Task.Delay(IdlePoll, ct);
+            // Held and paused are checked every HeldPoll, so pausing and resuming show soon; whether the PC is in use
+            // only every IdlePoll (it changes slowly).
+            if (held || required is null) (inUse, sinceIdleCheck) = (null, null);
+            else if (sinceIdleCheck is null || sinceIdleCheck.Elapsed >= IdlePoll)
+                (inUse, sinceIdleCheck) = (UserActivity.InUse(required.Value), Stopwatch.StartNew());
+            if (!held && inUse is null) return wasPaused;
+            // Again when the reason, the idle setting the note names, or paused changes.
+            if (shown != (inUse, required, paused)) phase(RecordingPhase.WaitingForIdle, inUse);
+            shown = (inUse, required, paused);
+            await Task.Delay(HeldPoll, ct);
         }
     }
 
     /// <summary>
-    /// The trimmed recording's path and the album Spotify reported, or null when the user came back and the
-    /// recording was dropped.
+    /// The trimmed recording's path and the album Spotify reported; null when the recording was dropped (the user came
+    /// back, or playback had to be moved here) or stopped because recording was paused.
     /// </summary>
     private async Task<(string Path, string? Album, string? AlbumArtist)?> RecordOnceAsync(
-        SpotifyTrack track, bool abortOnInput, string workDir, CancellationToken ct)
+        SpotifyTrack track, bool abortOnInput, Func<bool> paused, string workDir, CancellationToken ct)
     {
+        if (paused()) return null; // don't start Spotify, or fail on one that doesn't respond, while paused
         string? album = null, albumArtist = null;
         var spotifyPid = await EnsureSpotifyRunningAsync(ct);
         await SpotifyApp.WaitUntilRespondingAsync(ct); // before opening the song's link
         _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
+        // Paused meanwhile (Spotify can be slow to answer): don't take playback from another device the user may be
+        // listening on.
+        if (paused()) return null;
         await PlayHereAsync(ct); // else the song plays on another device of the account, out of reach
         var inputAtStart = UserActivity.LastInputTick();
         var capturePath = Path.Combine(workDir, "capture.wav");
@@ -184,6 +204,12 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                         {
                             await TryPauseAsync(CurrentSession(), ct);
                             AppLog.Info($"Stopped recording \"{track.Title}\" because the PC is in use; it will be recorded once it's idle again");
+                            return null;
+                        }
+                        if (paused())
+                        {
+                            await TryPauseAsync(CurrentSession(), ct);
+                            AppLog.Info($"Stopped recording \"{track.Title}\" because recording was paused; it will be recorded once resumed");
                             return null;
                         }
 
