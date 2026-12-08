@@ -210,6 +210,18 @@
                                          AutomationProperties.HelpText="{Binding Update.VersionText}" />
                     </StackPanel>
                 </ui:CardControl>
+
+                <ui:CardControl Icon="{ui:SymbolIcon DocumentText24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="Log" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="What Songify did and why songs failed (songify.log)."
+                                       Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:Button Content="Open log folder" Command="{Binding OpenLogFolderCommand}"
+                               AutomationProperties.HelpText="Opens the folder with songify.log in File Explorer" />
+                </ui:CardControl>
             </StackPanel>
         </ScrollViewer>
 

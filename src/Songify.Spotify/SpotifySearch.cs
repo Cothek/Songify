@@ -38,16 +38,19 @@ internal static partial class SpotifySearch
         opened.Restart(); // a slow read before it doesn't shorten the wait for the results
         var lost = new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify didn't respond to the search.");
 
-        SpotifySearchPage? now = null;
+        SpotifySearchPage? now = null; // the last page read (a read can fail, and the last one often comes too late)
         string? lastIds = null;
-        var newPage = false;
+        // Since when (and until when) the reads in a row have shown this search's page without songs.
+        TimeSpan? emptyFrom = null, emptyTo = null;
         while (opened.Elapsed < Timeout)
         {
             await Task.Delay(Poll, ct);
             if (link.Failed()) throw lost;
-            now = await ReadAsync(opened, ct);
-            if (now is null) { lastIds = null; continue; }
-            newPage |= before is null || now.Title != before.Title || sameQuery && now.IsSearchFor(query);
+            var read = await ReadAsync(opened, ct);
+            if (read is null) { lastIds = null; continue; }
+            now = read;
+            if (now.Results.Count == 0 && now.IsSearchFor(query)) (emptyFrom, emptyTo) = (emptyFrom ?? opened.Elapsed, opened.Elapsed);
+            else emptyFrom = emptyTo = null;
             if (SpotifySearchPage.IsReady(before, now, lastIds, sameQuery, opened.Elapsed))
             {
                 if (!SpotifySearchPage.ProvesSearch(before, now))
@@ -67,8 +70,9 @@ internal static partial class SpotifySearch
             lastIds = now.Ids;
         }
 
-        // A search page that loaded and lists no songs: Spotify doesn't have it.
-        if (newPage && now is { Results.Count: 0 })
+        // This search's page stayed without songs (it fills in within seconds): Spotify doesn't have it. Not from one
+        // read, which can be of a page still loading, before a Spotify that stopped answering.
+        if (emptyTo - emptyFrom >= SpotifySearchPage.SameResultsAfter)
         {
             _lastQuery = query;
             _staleIds = null;
@@ -79,7 +83,9 @@ internal static partial class SpotifySearch
     }
 
     private static string Describe(SpotifySearchPage? page) =>
-        page is null ? "unreadable" : $"\"{page.Title}\" ({page.Results.Count} songs)";
+        page is null ? "unreadable"
+        : string.IsNullOrEmpty(page.SearchBox) ? $"\"{page.Title}\" ({page.Results.Count} songs)"
+        : $"\"{page.Shows}\" titled \"{page.Title}\" ({page.Results.Count} songs)";
 
     /// <summary>The page now; null while it isn't there, changes under us, or Spotify doesn't answer in time.</summary>
     private static async Task<SpotifySearchPage?> ReadAsync(Stopwatch opened, CancellationToken ct)
@@ -107,6 +113,8 @@ internal static partial class SpotifySearch
     }
 
     private static Task<SpotifySearchPage?>? _reading;
+    /// <summary>A page listing songs had no search box (another Spotify version or layout): see <see cref="SpotifySearchPage"/>.</summary>
+    public static bool SearchBoxMissing { get; private set; }
 
     private static SpotifySearchPage? TryRead()
     {
@@ -121,13 +129,21 @@ internal static partial class SpotifySearch
             cache.Add(AutomationElement.ControlTypeProperty);
             cache.Add(AutomationElement.NameProperty);
             cache.Add(ValuePattern.ValueProperty);
-            AutomationElementCollection grids;
+            cache.Add(AutomationElement.IsTextPatternAvailableProperty);
+            AutomationElementCollection found;
             using (cache.Activate())
-                grids = page.FindAll(TreeScope.Descendants, Is(ControlType.DataGrid));
+                found = page.FindAll(TreeScope.Descendants, new OrCondition(Is(ControlType.DataGrid), Is(ControlType.ComboBox)));
 
+            // The search box: the combo box you type in (the others, such as the library's sort, are buttons). Its name
+            // ("What do you want to play?") is translated, so it isn't looked for.
+            var searchBox = found.Cast<AutomationElement>()
+                .Where(e => e.Cached.ControlType == ControlType.ComboBox && e.GetCachedPropertyValue(AutomationElement.IsTextPatternAvailableProperty) is true)
+                .Select(e => e.GetCachedPropertyValue(ValuePattern.ValueProperty) as string)
+                .FirstOrDefault();
             var results = new List<SpotifySearchResult>();
-            foreach (AutomationElement grid in grids)
+            foreach (AutomationElement grid in found)
             {
+                if (grid.Cached.ControlType != ControlType.DataGrid) continue;
                 foreach (AutomationElement row in grid.CachedChildren)
                 {
                     var links = Links(row).Select(l => (l.Cached.Name, Url: l.GetCachedPropertyValue(ValuePattern.ValueProperty) as string)).ToList();
@@ -142,7 +158,13 @@ internal static partial class SpotifySearch
                     results.Add(new SpotifySearchResult(TrackLink().Match(title.Url).Groups[1].Value, title.Name, artists));
                 }
             }
-            return new SpotifySearchPage(page.Current.Name, results);
+            if (searchBox is null && results.Count > 0 && !SearchBoxMissing)
+            {
+                // Then searches only settle while nothing plays (the title tells the pages apart): a changed Spotify.
+                SearchBoxMissing = true;
+                AppLog.Info("Spotify's search box wasn't found on a page listing songs");
+            }
+            return new SpotifySearchPage(page.Current.Name, results, searchBox);
         }
         catch (Exception ex) when (SpotifyApp.IsBusy(ex))
         {

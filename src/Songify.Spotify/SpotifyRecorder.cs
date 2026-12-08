@@ -24,6 +24,8 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
     private static readonly TimeSpan StartSettle = TimeSpan.FromSeconds(8);
     /// <summary>A hung Spotify must not keep the PC muted: media-session calls give up after this.</summary>
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(5);
+    /// <summary>A paused Spotify told to play is playing within about this (else the search goes ahead anyway, logged).</summary>
+    private static readonly TimeSpan PlayingWithin = TimeSpan.FromSeconds(3);
     /// <summary>How long to wait for the song: Free plays up to about a minute of ads first.</summary>
     private static readonly TimeSpan PlayTimeout = TimeSpan.FromMinutes(2);
     /// <summary>
@@ -46,6 +48,8 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
     private readonly SemaphoreSlim _oneAtATime = new(1, 1);
     private readonly MasterMute _mute;
     private GlobalSystemMediaTransportControlsSessionManager? _manager; // guarded by _oneAtATime
+    /// <summary>What Spotify showed when Songify paused it after a song (often the ad that follows); see SearchAsync.</summary>
+    private string? _pausedOn; // guarded by _oneAtATime
 
     /// <param name="stateDir">Where to keep the "output muted" marker (survives a crash).</param>
     public SpotifyRecorder(string stateDir) => _mute = new MasterMute(Path.Combine(stateDir, "muted-by-songify.txt"));
@@ -84,7 +88,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                     // Once idle: the search brings Spotify to the front.
                     phase(RecordingPhase.Searching, null);
                     await EnsureSpotifyRunningAsync(ct);
-                    var (results, maybePrevious) = await SpotifySearch.SearchAsync(song.Query, ct);
+                    var (results, maybePrevious) = await SearchAsync(song.Query, ct);
                     match = await song.Choose(results, ct) ?? throw (maybePrevious
                         ? new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify may have shown the previous search's results.")
                         : new SpotifyRecordingException(SpotifyFailure.NotFound, "Not found on Spotify."));
@@ -143,7 +147,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         string? album = null, albumArtist = null;
         var spotifyPid = await EnsureSpotifyRunningAsync(ct);
         await SpotifyApp.WaitUntilRespondingAsync(ct); // before opening the song's link
-        _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
+        await EnsureManagerAsync(ct);
         // Paused meanwhile (Spotify can be slow to answer): don't take playback from another device the user may be
         // listening on.
         if (paused()) return null;
@@ -202,13 +206,13 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                         await Task.Delay(Poll, ct);
                         if (abortOnInput && UserActivity.LastInputTick() != inputAtStart)
                         {
-                            await TryPauseAsync(CurrentSession(), ct);
+                            await PauseAsync(CurrentSession(), ct);
                             AppLog.Info($"Stopped recording \"{track.Title}\" because the PC is in use; it will be recorded once it's idle again");
                             return null;
                         }
                         if (paused())
                         {
-                            await TryPauseAsync(CurrentSession(), ct);
+                            await PauseAsync(CurrentSession(), ct);
                             AppLog.Info($"Stopped recording \"{track.Title}\" because recording was paused; it will be recorded once resumed");
                             return null;
                         }
@@ -235,7 +239,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                                 throw new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify didn't respond to the song's link.");
                             else if (opened.Elapsed > PlayTimeout)
                             {
-                                await TryPauseAsync(session, ct);
+                                await PauseAsync(session, ct);
                                 throw new SpotifyRecordingException(SpotifyFailure.DidNotPlay, seen.Title is null
                                     ? "Spotify didn't play the song. Check that Spotify is signed in."
                                     : $"Spotify played \"{seen.Title}\" by {seen.Artist} instead of the song (Free accounts have a daily limit on choosing songs).");
@@ -261,7 +265,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                             soundChecked = true;
                             if (capture.SilentSince(songChange))
                             {
-                                await TryPauseAsync(session, ct);
+                                await PauseAsync(session, ct);
                                 // Another device took playback after the check before the link: back here, record it again now.
                                 if (await PlayHereAsync(ct)) return null;
                                 // Plays here (or Spotify's labels can't be read): this song is silent, or Spotify is muted.
@@ -305,6 +309,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                     }
                     await TryPauseAsync(CurrentSession(), ct); // don't let Spotify's autoplay keep going
                     envelope = capture.Stop();
+                    await RememberPausedOnAsync(ct); // often the ad that follows (see SearchAsync)
                 }
             }
             finally
@@ -363,6 +368,78 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
             return null;
         }
     }
+
+    /// <summary>
+    /// Searches Spotify (<see cref="SpotifySearch.SearchAsync"/>). Spotify Free paused on an ad ignores search links until
+    /// the ad plays, and Songify pauses Spotify after each song, often on the ad that follows: then every search failed,
+    /// each time it was tried again. So while Spotify still shows what Songify paused it on, it plays during the search,
+    /// muted, and is paused again after. Spotify Connect can show another device's playback here (the user may have
+    /// picked it up on their phone, and paused it there): that's first moved here, as the recording would anyway, so
+    /// it isn't heard there. Not on a Spotify whose search box can't be found: its searches only settle while paused.
+    /// </summary>
+    private async Task<(IReadOnlyList<SpotifySearchResult> Results, bool MaybePrevious)> SearchAsync(string query, CancellationToken ct)
+    {
+        await EnsureManagerAsync(ct);
+        if (_pausedOn is null || SpotifySearch.SearchBoxMissing
+            || await ReadAsync(SpotifySession(), ct) is not { Playing: false } read || read.Title != _pausedOn)
+            return await SpotifySearch.SearchAsync(query, ct);
+
+        using (_mute.Mute())
+        {
+            try
+            {
+                await PlayHereAsync(ct);
+                await TryPlayAsync(SpotifySession(), ct);
+                var waited = Stopwatch.StartNew();
+                while (await ReadAsync(SpotifySession(), ct) is not { Playing: true })
+                {
+                    if (waited.Elapsed > PlayingWithin)
+                    {
+                        AppLog.Info($"Spotify didn't play \"{_pausedOn}\" (where it was paused) before searching for \"{query}\"");
+                        break;
+                    }
+                    await Task.Delay(Poll, ct);
+                }
+                try
+                {
+                    return await SpotifySearch.SearchAsync(query, ct);
+                }
+                catch (SpotifyRecordingException ex) when (ex.Failure == SpotifyFailure.NotResponding && SpotifyApp.MainProcessId() is not null)
+                {
+                    // Seen once: the first search after the ad played again was ignored too, the next one taken.
+                    AppLog.Info($"Searching Spotify for \"{query}\" again: it was paused, maybe on an ad, and didn't take the search");
+                    return await SpotifySearch.SearchAsync(query, ct);
+                }
+            }
+            finally
+            {
+                // Also when closing, and checked: it mustn't be heard once unmuted (a slow play can land after the pause).
+                for (var tries = 0; ; tries++)
+                {
+                    await PauseAsync(SpotifySession(), CancellationToken.None);
+                    if (await ReadAsync(SpotifySession(), CancellationToken.None) is not { Playing: true }) break;
+                    if (tries == 2)
+                    {
+                        AppLog.Warn("Spotify kept playing after Songify paused it following a search");
+                        break;
+                    }
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), CancellationToken.None);
+                }
+            }
+        }
+    }
+
+    /// <summary>Pauses Spotify where Songify stops using it, and remembers on what (see <see cref="SearchAsync"/>).</summary>
+    private async Task PauseAsync(Session? session, CancellationToken ct)
+    {
+        await TryPauseAsync(session, ct);
+        await RememberPausedOnAsync(ct);
+    }
+
+    private async Task RememberPausedOnAsync(CancellationToken ct) => _pausedOn = (await ReadAsync(SpotifySession(), ct))?.Title;
+
+    private async Task EnsureManagerAsync(CancellationToken ct) =>
+        _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
 
     private Session? SpotifySession() => _manager?.GetSessions().FirstOrDefault(s =>
         s.SourceAppUserModelId.Contains("Spotify", StringComparison.OrdinalIgnoreCase));
