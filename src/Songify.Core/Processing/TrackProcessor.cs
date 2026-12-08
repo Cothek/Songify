@@ -23,16 +23,19 @@ public sealed class SpotifyJob
     internal ParsedTitle Parsed { get; }
     /// <summary>The Spotify track, once found: a later attempt records it without searching again.</summary>
     public SpotifyMatch? Found { get; internal set; }
-    /// <summary>Times Spotify didn't play the song, or the recording was interrupted, so far.</summary>
-    internal int DidNotPlayCount { get; set; }
+    /// <summary>Times Spotify didn't play the song or respond, or the recording was interrupted, so far.</summary>
+    internal int FailedAttempts { get; set; }
 }
 
 /// <summary>What became of a <see cref="SpotifyJob"/>.</summary>
-/// <param name="RetryAt">Spotify played something else, or the recording kept being interrupted: record the song again then.</param>
+/// <param name="RetryAt">Spotify played something else or didn't respond, or the recording kept being interrupted: record the song again then.</param>
 /// <param name="FromYouTube">Not recorded: take the song from YouTube, noting <paramref name="WhyNotSpotify"/> if it needs checking.</param>
-/// <param name="PauseRecordings">Spotify played something else (likely Free's daily limit): no song should be recorded before <paramref name="RetryAt"/>.</param>
+/// <param name="PausedBecause">
+/// Why no song should be recorded before <paramref name="RetryAt"/> (Spotify played something else, likely Free's daily
+/// limit, or didn't respond), to go before "Recording resumes at…"; null: other songs can go ahead.
+/// </param>
 public sealed record RecordOutcome(
-    DateTimeOffset? RetryAt = null, bool FromYouTube = false, string? WhyNotSpotify = null, bool PauseRecordings = false)
+    DateTimeOffset? RetryAt = null, bool FromYouTube = false, string? WhyNotSpotify = null, string? PausedBecause = null)
 {
     public static readonly RecordOutcome Saved = new();
     public static readonly RecordOutcome TurnedOff = new(FromYouTube: true);
@@ -57,11 +60,30 @@ public sealed class TrackProcessor(
     /// <summary>Matches at or above this are trusted; below it (but above the minimum) get flagged for review.</summary>
     private const double ConfidentScore = 0.85;
 
-    /// <summary>Spotify Free has an unpublished daily limit on picking songs; wait it out a few times before giving up.</summary>
-    internal const int DidNotPlayAttempts = 3;
+    /// <summary>
+    /// Spotify Free has an unpublished daily limit on picking songs, and Spotify can hang for a while: wait it out a few
+    /// times before giving up on Spotify for the song.
+    /// </summary>
+    internal const int RecordAttempts = 3;
     internal static readonly TimeSpan DidNotPlayRetryDelay = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan NotRespondingRetryDelay = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// Tries in a row (of any songs; recordings run one at a time) Spotify didn't respond to. Each pauses every song,
+    /// so a Spotify that stays stuck would hold each for three pauses: after <see cref="RecordAttempts"/> in a row,
+    /// the next songs go to YouTube until Spotify responds again.
+    /// </summary>
+    private int _notRespondingInARow;
+
+    /// <summary>The last failure was the internet connection's, not Spotify's: it doesn't count.</summary>
+    internal void ForgiveNotResponding() => _notRespondingInARow = Math.Max(0, _notRespondingInARow - 1);
 
     private static readonly object OutputLock = new();
+
+    /// <summary>A song waiting for the recorder (it records one at a time).</summary>
+    internal const string InLineNote = "Waiting its turn: Spotify records one song at a time";
+    /// <summary>A recording held back while an update waits to restart Songify.</summary>
+    internal const string UpdateNote = "Recorded after Songify restarts for its update";
 
     /// <summary>
     /// Processes a track the caller has already claimed (Status = Matching). Returns a job for
@@ -77,6 +99,7 @@ public sealed class TrackProcessor(
         if (choice is SpotifyJob job)
         {
             track.Status = TrackStatus.WaitingToRecord;
+            track.Note = InLineNote;
             return job;
         }
         if (choice is SourcePlan plan)
@@ -108,7 +131,7 @@ public sealed class TrackProcessor(
                 () => settings() is { SpotifyOnlyWhenIdle: true } s ? TimeSpan.FromMinutes(s.SpotifyIdleMinutes) : null,
                 StillWanted,
                 held ?? (() => false));
-            void OnPhase(RecordingPhase phase)
+            void OnPhase(RecordingPhase phase, string? inUse)
             {
                 track.Status = phase switch
                 {
@@ -116,9 +139,9 @@ public sealed class TrackProcessor(
                     RecordingPhase.Recording => TrackStatus.Recording,
                     _ => TrackStatus.WaitingToRecord,
                 };
-                track.Note = phase == RecordingPhase.WaitingForIdle
-                    ? $"{(job.Found is null ? "Looked up and recorded" : "Recorded")} in Spotify once this PC has been idle for {settings().SpotifyIdleMinutes} min"
-                    : null;
+                track.Note = phase != RecordingPhase.WaitingForIdle ? null
+                    : inUse is null ? UpdateNote
+                    : $"{(job.Found is null ? "Looked up and recorded" : "Recorded")} in Spotify once this PC has been idle for {settings().SpotifyIdleMinutes} min. Waiting because {inUse}.";
             }
             var song = new SpotifySongRequest(job.Parsed.Query, async (results, c) =>
             {
@@ -133,34 +156,12 @@ public sealed class TrackProcessor(
             {
                 recording = await spotifyRecorder.RecordAsync(song, options, work, OnPhase, ct);
             }
-            catch (SpotifyRecordingException ex) when (ex.Failure == SpotifyFailure.NotFound)
-            {
-                outcome = new RecordOutcome(FromYouTube: true, WhyNotSpotify: NotOnSpotify);
-                return;
-            }
-            catch (SpotifyRecordingException ex) when (ex.Failure is SpotifyFailure.DidNotPlay or SpotifyFailure.Interrupted
-                                                       && ++job.DidNotPlayCount < DidNotPlayAttempts)
-            {
-                var retryAt = DateTimeOffset.Now + DidNotPlayRetryDelay;
-                outcome = new RecordOutcome(RetryAt: retryAt, PauseRecordings: ex.Failure == SpotifyFailure.DidNotPlay);
-                track.Status = TrackStatus.WaitingToRecord;
-                track.Note = $"{ex.Message} Trying again at {retryAt:t}.";
-                AppLog.Warn($"{track.OriginalTitle}: {track.Note}");
-                return;
-            }
-            catch (SpotifyRecordingException ex) when (ex.Failure == SpotifyFailure.TurnedOff)
-            {
-                outcome = RecordOutcome.TurnedOff;
-                return;
-            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Any recorder failure (no sound device, capture error…) still leaves YouTube.
-                var reason = ex is SpotifyRecordingException ? ex.Message : $"unexpected error ({ex.Message})";
-                AppLog.Warn($"Spotify recording failed for \"{track.OriginalTitle}\": {reason}");
-                outcome = new RecordOutcome(FromYouTube: true, WhyNotSpotify: $"Spotify recording failed: {reason.TrimEnd('.')}");
+                outcome = AfterFailure(job, ex);
                 return;
             }
+            _notRespondingInARow = 0;
 
             var current = settings();
             var output = AudioEncoder.PlanRecordingOutput(current.Format, current.BitrateKbps);
@@ -169,6 +170,40 @@ public sealed class TrackProcessor(
         });
         return outcome;
     }
+
+    /// <summary>What to do with a song the recorder failed (sets its note when it's tried again later).</summary>
+    private RecordOutcome AfterFailure(SpotifyJob job, Exception ex)
+    {
+        var track = job.Track;
+        var failure = (ex as SpotifyRecordingException)?.Failure;
+        if (failure == SpotifyFailure.TurnedOff) return RecordOutcome.TurnedOff;
+        // Any other answer (it searched, played something…) means Spotify responds again.
+        _notRespondingInARow = failure == SpotifyFailure.NotResponding ? _notRespondingInARow + 1 : 0;
+        if (failure == SpotifyFailure.NotFound) return new RecordOutcome(FromYouTube: true, WhyNotSpotify: NotOnSpotify);
+
+        var worthRetrying = failure is SpotifyFailure.DidNotPlay or SpotifyFailure.Interrupted
+                            || failure == SpotifyFailure.NotResponding && _notRespondingInARow < RecordAttempts;
+        if (worthRetrying && ++job.FailedAttempts < RecordAttempts)
+        {
+            var retryAt = DateTimeOffset.Now + (failure == SpotifyFailure.NotResponding ? NotRespondingRetryDelay : DidNotPlayRetryDelay);
+            track.Status = TrackStatus.WaitingToRecord;
+            track.Note = $"{ex.Message} Trying again at {retryAt:t}.";
+            AppLog.Warn($"{track.OriginalTitle}: {track.Note}");
+            return new RecordOutcome(RetryAt: retryAt, PausedBecause: failure switch
+            {
+                SpotifyFailure.DidNotPlay => "Spotify didn't play the last song",
+                SpotifyFailure.NotResponding => NotRespondingPause,
+                _ => null, // interrupted by PC use: other songs can go ahead
+            });
+        }
+
+        // Any other recorder failure (no sound device, capture error…) still leaves YouTube.
+        var reason = ex is SpotifyRecordingException ? ex.Message : $"unexpected error ({ex.Message})";
+        AppLog.Warn($"Spotify recording failed for \"{track.OriginalTitle}\": {reason}");
+        return new RecordOutcome(FromYouTube: true, WhyNotSpotify: $"Spotify recording failed: {reason.TrimEnd('.')}");
+    }
+
+    internal const string NotRespondingPause = "Spotify didn't respond (restart it if this keeps happening)";
 
     /// <summary>Reads the tags of a saved song's file.</summary>
     public Task<FileTags> ReadSavedTagsAsync(TrackRecord track, CancellationToken ct) =>

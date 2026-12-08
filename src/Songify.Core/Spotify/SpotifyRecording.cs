@@ -48,8 +48,13 @@ public sealed record RecordingOptions(Func<TimeSpan?> RequiredIdle, Func<bool> S
 
 public enum SpotifyFailure
 {
-    /// <summary>The Spotify app isn't installed or didn't start.</summary>
+    /// <summary>The Spotify app isn't installed.</summary>
     Unavailable,
+    /// <summary>
+    /// Spotify didn't start, hung, didn't take a link (it said it wasn't responding), or its search didn't show this
+    /// song's results in time. Worth retrying later; other songs would fail the same way meanwhile.
+    /// </summary>
+    NotResponding,
     /// <summary>Spotify's search has no song that matches.</summary>
     NotFound,
     /// <summary>Spotify played something else or nothing (e.g. the Free daily limit). Worth retrying later.</summary>
@@ -79,7 +84,10 @@ public interface ISpotifyRecorder
     /// <summary>
     /// Finds the song (see <see cref="SpotifySongRequest"/>) and records it into a WAV file in <paramref name="workDir"/>,
     /// trimmed to the song. Recordings run one at a time. Throws <see cref="SpotifyRecordingException"/>.
+    /// <paramref name="phase"/> reports what it does; while <see cref="RecordingPhase.WaitingForIdle"/> also why the PC
+    /// isn't idle yet, to follow "because" ("this PC was used 2 min ago"), again whenever that changes. Null: held
+    /// (<see cref="RecordingOptions.Held"/>).
     /// </summary>
     Task<SpotifyRecording> RecordAsync(
-        SpotifySongRequest song, RecordingOptions options, string workDir, Action<RecordingPhase> phase, CancellationToken ct);
+        SpotifySongRequest song, RecordingOptions options, string workDir, Action<RecordingPhase, string?> phase, CancellationToken ct);
 }

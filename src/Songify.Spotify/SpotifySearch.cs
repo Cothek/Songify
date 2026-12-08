@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows.Automation;
+using Songify.Core.Infrastructure;
 using Songify.Core.Spotify;
 
 namespace Songify.Spotify;
@@ -16,19 +17,27 @@ internal static partial class SpotifySearch
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
     private static string? _lastQuery;
+    /// <summary>The songs of the last search when they may have been an earlier page's (see <see cref="SpotifySearchPage.Plan"/>).</summary>
+    private static string? _staleIds;
 
     /// <summary>
     /// The songs Spotify lists for <paramref name="query"/>; empty when its search page has none. Throws
-    /// <see cref="SpotifyRecordingException"/> (<see cref="SpotifyFailure.Unavailable"/>) when the search page couldn't
-    /// be read at all, so a Spotify that changed how it shows results isn't taken for one that lacks every song.
+    /// <see cref="SpotifyRecordingException"/> (<see cref="SpotifyFailure.NotResponding"/>) when Spotify is hung, didn't
+    /// take the search, or its page couldn't be read, so a Spotify that is stuck or changed how it shows results isn't
+    /// taken for one that lacks every song. <c>MaybePrevious</c>: the songs are the ones the page showed before this
+    /// search (another query with the same results, or Spotify still showing the last ones), so not finding the song
+    /// in them doesn't mean Spotify lacks it.
     /// </summary>
-    public static async Task<IReadOnlyList<SpotifySearchResult>> SearchAsync(string query, CancellationToken ct)
+    public static async Task<(IReadOnlyList<SpotifySearchResult> Results, bool MaybePrevious)> SearchAsync(string query, CancellationToken ct)
     {
+        await SpotifyApp.WaitUntilRespondingAsync(ct);
         var opened = Stopwatch.StartNew();
         var before = await ReadAsync(opened, ct);
-        var sameQuery = query == _lastQuery;
-        SpotifyApp.Open("spotify:search:" + Uri.EscapeDataString(query));
+        // sameQuery also when Spotify already shows this search (from before Songify started): the page won't change.
+        var (search, sameQuery) = SpotifySearchPage.Plan(before, query, _lastQuery, _staleIds);
+        var link = SpotifyApp.Open("spotify:search:" + Uri.EscapeDataString(search));
         opened.Restart(); // a slow read before it doesn't shorten the wait for the results
+        var lost = new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify didn't respond to the search.");
 
         SpotifySearchPage? now = null;
         string? lastIds = null;
@@ -36,13 +45,25 @@ internal static partial class SpotifySearch
         while (opened.Elapsed < Timeout)
         {
             await Task.Delay(Poll, ct);
+            if (link.Failed()) throw lost;
             now = await ReadAsync(opened, ct);
             if (now is null) { lastIds = null; continue; }
-            newPage |= before is null || now.Title != before.Title;
+            newPage |= before is null || now.Title != before.Title || sameQuery && now.IsSearchFor(query);
             if (SpotifySearchPage.IsReady(before, now, lastIds, sameQuery, opened.Elapsed))
             {
+                if (!SpotifySearchPage.ProvesSearch(before, now))
+                {
+                    // The page could be the one from before a link Spotify never got: give that link time to show its message.
+                    var left = SpotifyApp.LinkLostWithin - opened.Elapsed;
+                    if (left > TimeSpan.Zero) await Task.Delay(left, ct);
+                    if (link.Failed()) throw lost;
+                }
                 _lastQuery = query;
-                return now.Results;
+                var maybePrevious = SpotifySearchPage.MaybePrevious(before, now, query, sameQuery);
+                // Kept until a search ends (not when one throws), so the song's retry knows the page is suspect.
+                _staleIds = maybePrevious ? now.Ids : null;
+                if (maybePrevious) AppLog.Info($"Spotify search for \"{query}\" may list an earlier page's songs: before {Describe(before)}, now {Describe(now)}");
+                return (now.Results, maybePrevious);
             }
             lastIds = now.Ids;
         }
@@ -51,10 +72,15 @@ internal static partial class SpotifySearch
         if (newPage && now is { Results.Count: 0 })
         {
             _lastQuery = query;
-            return [];
+            _staleIds = null;
+            return ([], false);
         }
-        throw new SpotifyRecordingException(SpotifyFailure.Unavailable, "Couldn't read Spotify's search results.");
+        AppLog.Warn($"Spotify search for \"{query}\" didn't settle: before {Describe(before)}, last read {Describe(now)}");
+        throw new SpotifyRecordingException(SpotifyFailure.NotResponding, "Couldn't read Spotify's search results.");
     }
+
+    private static string Describe(SpotifySearchPage? page) =>
+        page is null ? "unreadable" : $"\"{page.Title}\" ({page.Results.Count} songs)";
 
     /// <summary>The page now; null while it isn't there, changes under us, or Spotify doesn't answer in time.</summary>
     private static async Task<SpotifySearchPage?> ReadAsync(Stopwatch opened, CancellationToken ct)
