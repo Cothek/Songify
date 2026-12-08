@@ -25,6 +25,8 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(5);
     /// <summary>How long to wait for the song: Free plays up to about a minute of ads first.</summary>
     private static readonly TimeSpan PlayTimeout = TimeSpan.FromMinutes(2);
+    /// <summary>Watch for a lost link this long: past <see cref="SpotifyApp.LinkLostWithin"/>, with room for a slow PC.</summary>
+    private static readonly TimeSpan LinkWatch = TimeSpan.FromSeconds(30);
     /// <summary>Stop this long after the song should have ended, if Spotify doesn't report anything new.</summary>
     private static readonly TimeSpan EndGrace = TimeSpan.FromSeconds(5);
     private const double LengthToleranceSeconds = 3;
@@ -51,7 +53,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
     }
 
     public async Task<SpotifyRecording> RecordAsync(
-        SpotifySongRequest song, RecordingOptions options, string workDir, Action<RecordingPhase> phase, CancellationToken ct)
+        SpotifySongRequest song, RecordingOptions options, string workDir, Action<RecordingPhase, string?> phase, CancellationToken ct)
     {
         await _oneAtATime.WaitAsync(ct);
         try
@@ -63,16 +65,17 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                 if (match is null)
                 {
                     // Once idle: the search brings Spotify to the front.
-                    phase(RecordingPhase.Searching);
+                    phase(RecordingPhase.Searching, null);
                     await EnsureSpotifyRunningAsync(ct);
-                    var results = await SpotifySearch.SearchAsync(song.Query, ct);
-                    match = await song.Choose(results, ct)
-                            ?? throw new SpotifyRecordingException(SpotifyFailure.NotFound, "Not found on Spotify.");
+                    var (results, maybePrevious) = await SpotifySearch.SearchAsync(song.Query, ct);
+                    match = await song.Choose(results, ct) ?? throw (maybePrevious
+                        ? new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify may have shown the previous search's results.")
+                        : new SpotifyRecordingException(SpotifyFailure.NotFound, "Not found on Spotify."));
                     AppLog.Info($"Found \"{song.Query}\" on Spotify: {match.Track.Artist} - {match.Track.Title} ({match.Score:0.00})");
                     continue; // the search took a while: check again that the PC is idle and no update waits
                 }
 
-                phase(RecordingPhase.Recording);
+                phase(RecordingPhase.Recording, null);
                 var recorded = await RecordOnceAsync(match.Track, abortOnInput: options.RequiredIdle() is not null, workDir, ct);
                 if (recorded is { } done) return new SpotifyRecording(done.Path, match, done.Album, done.AlbumArtist);
                 if (++interruptions >= MaxInterruptions)
@@ -86,14 +89,20 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         }
     }
 
-    private static async Task WaitUntilIdleAsync(RecordingOptions options, Action<RecordingPhase> phase, CancellationToken ct)
+    private static async Task WaitUntilIdleAsync(RecordingOptions options, Action<RecordingPhase, string?> phase, CancellationToken ct)
     {
-        for (var first = true; ; first = false)
+        (string? InUse, TimeSpan? Idle)? shown = null;
+        while (true)
         {
             if (!options.StillWanted())
                 throw new SpotifyRecordingException(SpotifyFailure.TurnedOff, "Recording from Spotify was turned off.");
-            if (!options.Held() && (options.RequiredIdle() is not { } idle || UserActivity.IsAway(idle))) return;
-            if (first) phase(RecordingPhase.WaitingForIdle);
+            var held = options.Held();
+            var required = options.RequiredIdle();
+            var inUse = held || required is not { } idle ? null : UserActivity.InUse(idle);
+            if (!held && inUse is null) return;
+            // Again when the reason or the idle setting the note names changes.
+            if (shown != (inUse, required)) phase(RecordingPhase.WaitingForIdle, inUse);
+            shown = (inUse, required);
             await Task.Delay(IdlePoll, ct);
         }
     }
@@ -107,6 +116,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
     {
         string? album = null, albumArtist = null;
         var spotifyPid = await EnsureSpotifyRunningAsync(ct);
+        await SpotifyApp.WaitUntilRespondingAsync(ct); // before opening the song's link
         _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
         var inputAtStart = UserActivity.LastInputTick();
         var capturePath = Path.Combine(workDir, "capture.wav");
@@ -147,7 +157,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
             {
                 using (_mute.Mute())
                 {
-                    SpotifyApp.Open(track.Uri);
+                    var link = SpotifyApp.Open(track.Uri);
                     var opened = Stopwatch.StartNew();
                     Stopwatch? playing = null;
                     (string? Title, string? Artist) seen = default;
@@ -171,6 +181,8 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                                 songChange = RecentEvent(Volatile.Read(ref lastEvent), capture.Blocks);
                                 playing = Stopwatch.StartNew();
                             }
+                            else if (opened.Elapsed < LinkWatch && link.Failed())
+                                throw new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify didn't respond to the song's link.");
                             else if (opened.Elapsed > PlayTimeout)
                             {
                                 await TryPauseAsync(session, ct);
@@ -287,6 +299,6 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                 return started;
             }
         }
-        throw new SpotifyRecordingException(SpotifyFailure.Unavailable, "Spotify didn't start.");
+        throw new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify didn't start.");
     }
 }

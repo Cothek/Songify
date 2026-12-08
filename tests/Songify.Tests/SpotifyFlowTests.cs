@@ -45,19 +45,22 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
         public bool IsInstalled { get; init; } = true;
         /// <summary>What the Spotify app's search lists; null: no search (the song isn't looked at).</summary>
         public IReadOnlyList<SpotifySearchResult>? Search { get; init; }
+        /// <summary>Why the PC isn't idle, reported in turn before anything else (null: held for an update).</summary>
+        public IReadOnlyList<string?> Waiting { get; init; } = [];
         public void RecoverFromCrash() { }
         public async Task<SpotifyRecording> RecordAsync(SpotifySongRequest song, RecordingOptions options, string workDir,
-            Action<RecordingPhase> phase, CancellationToken ct)
+            Action<RecordingPhase, string?> phase, CancellationToken ct)
         {
             Calls++;
             LastOptions = options;
             Songs.Add(song);
+            foreach (var inUse in Waiting) phase(RecordingPhase.WaitingForIdle, inUse);
             if (Search is not null && song.Found is null)
             {
-                phase(RecordingPhase.Searching);
+                phase(RecordingPhase.Searching, null);
                 if (await song.Choose(Search, ct) is null) throw new SpotifyRecordingException(SpotifyFailure.NotFound, "Not found on Spotify.");
             }
-            phase(RecordingPhase.Recording);
+            phase(RecordingPhase.Recording, null);
             throw next() ?? new InvalidOperationException("no recording in tests");
         }
     }
@@ -87,18 +90,18 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
         var processor = Processor(recorder);
         var (job, track) = Job();
 
-        for (var attempt = 1; attempt < TrackProcessor.DidNotPlayAttempts; attempt++)
+        for (var attempt = 1; attempt < TrackProcessor.RecordAttempts; attempt++)
         {
             var retry = await processor.RecordAsync(job, () => Settings, CancellationToken.None);
             Assert.False(retry.FromYouTube);
-            Assert.True(retry.PauseRecordings); // the Free daily limit stops every song
+            Assert.Equal("Spotify didn't play the last song", retry.PausedBecause); // the Free daily limit stops every song
             Assert.InRange(retry.RetryAt!.Value - DateTimeOffset.Now, TimeSpan.FromMinutes(59), TrackProcessor.DidNotPlayRetryDelay);
             Assert.Equal(TrackStatus.WaitingToRecord, track.Status);
             Assert.Contains("Trying again at", track.Note);
         }
 
         var outcome = await processor.RecordAsync(job, () => Settings, CancellationToken.None);
-        Assert.Equal(TrackProcessor.DidNotPlayAttempts, recorder.Calls);
+        Assert.Equal(TrackProcessor.RecordAttempts, recorder.Calls);
         Assert.Equal(new RecordOutcome(FromYouTube: true, WhyNotSpotify: "Spotify recording failed: Spotify played \"Ad\" by Spotify instead"), outcome);
         Assert.Empty(_web.Hosts); // the download workers take it from YouTube, not the recorder
     }
@@ -111,8 +114,46 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
         var outcome = await Processor(recorder).RecordAsync(Job().Job, () => Settings, CancellationToken.None);
 
         Assert.NotNull(outcome.RetryAt);
-        Assert.False(outcome.PauseRecordings);
+        Assert.Null(outcome.PausedBecause);
         Assert.False(outcome.FromYouTube);
+    }
+
+    [Fact]
+    public async Task A_spotify_that_does_not_respond_pauses_recordings_and_is_retried_before_youtube()
+    {
+        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify isn't responding."));
+        var processor = Processor(recorder);
+        var (job, track) = Job();
+
+        for (var attempt = 1; attempt < TrackProcessor.RecordAttempts; attempt++)
+        {
+            var retry = await processor.RecordAsync(job, () => Settings, CancellationToken.None);
+            Assert.False(retry.FromYouTube);
+            Assert.Equal(TrackProcessor.NotRespondingPause, retry.PausedBecause); // other songs would hit the same Spotify
+            Assert.InRange(retry.RetryAt!.Value - DateTimeOffset.Now, TimeSpan.FromMinutes(14), TrackProcessor.NotRespondingRetryDelay);
+            Assert.Equal("Spotify isn't responding. Trying again at " + $"{retry.RetryAt:t}.", track.Note);
+        }
+
+        var outcome = await processor.RecordAsync(job, () => Settings, CancellationToken.None);
+        Assert.Equal(new RecordOutcome(FromYouTube: true, WhyNotSpotify: "Spotify recording failed: Spotify isn't responding"), outcome);
+    }
+
+    [Fact]
+    public async Task A_spotify_that_stays_stuck_sends_the_next_songs_to_youtube_until_it_responds_again()
+    {
+        var failure = SpotifyFailure.NotResponding;
+        var processor = Processor(new FakeRecorder(() => new SpotifyRecordingException(failure, "Spotify isn't responding.")));
+        Task<RecordOutcome> Next() => processor.RecordAsync(Job().Job, () => Settings, CancellationToken.None);
+
+        Assert.NotNull((await Next()).RetryAt);
+        Assert.NotNull((await Next()).RetryAt);
+        Assert.True((await Next()).FromYouTube); // the third song in a row: no more pauses
+        Assert.True((await Next()).FromYouTube);
+
+        failure = SpotifyFailure.NotFound; // Spotify searched: it responds again
+        await Next();
+        failure = SpotifyFailure.NotResponding;
+        Assert.NotNull((await Next()).RetryAt);
     }
 
     [Fact]
@@ -200,7 +241,30 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
         Assert.Same(track, job!.Track);
         Assert.Null(job.Found);
         Assert.Equal(TrackStatus.WaitingToRecord, track.Status);
+        Assert.Equal(TrackProcessor.InLineNote, track.Note);
         Assert.Empty(_web.Hosts); // the Spotify app is searched later, by the recorder
+    }
+
+    [Fact]
+    public async Task A_song_waiting_to_record_says_what_it_waits_for()
+    {
+        var (job, track) = Job();
+        var notes = new List<string?>();
+        track.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(TrackRecord.Note)) notes.Add(track.Note); };
+        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.TurnedOff, "Recording from Spotify was turned off."))
+        {
+            Waiting = ["this PC was used 2 min ago", "Google Chrome is playing sound", null],
+        };
+
+        await Processor(recorder).RecordAsync(job, () => Settings, CancellationToken.None);
+
+        Assert.Equal(
+        [
+            "Looked up and recorded in Spotify once this PC has been idle for 5 min. Waiting because this PC was used 2 min ago.",
+            "Looked up and recorded in Spotify once this PC has been idle for 5 min. Waiting because Google Chrome is playing sound.",
+            TrackProcessor.UpdateNote, // held for an update
+            null, // recording
+        ], notes);
     }
 
     [Fact]
@@ -336,4 +400,26 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
         _http.Dispose();
         _dir.Delete(recursive: true);
     }
+}
+
+public class WaitingNoteTests
+{
+    [Fact]
+    public Task A_restart_clears_what_unfinished_songs_were_waiting_for() => TempService.RunAsync("notes",
+        paths => Songify.Core.Infrastructure.JsonFile.Save(paths.LibraryFile, new List<TrackRecord>
+        {
+            new() { VideoId = "inlineinlin", OriginalTitle = "a", Status = TrackStatus.WaitingToRecord, Note = TrackProcessor.InLineNote },
+            // Closing Songify while the recorder waited for the PC to be idle leaves the song queued with its note.
+            new() { VideoId = "idleidleidl", OriginalTitle = "b", Status = TrackStatus.Queued, Note = "… Waiting because this PC was used 2 min ago." },
+            new() { VideoId = "failedfaile", OriginalTitle = "c", Status = TrackStatus.Failed, Note = "No YouTube Music results." },
+        }),
+        service =>
+        {
+            var tracks = service.GetTracks().ToDictionary(t => t.VideoId);
+            Assert.Null(tracks["inlineinlin"].Note);
+            Assert.Equal(TrackStatus.Queued, tracks["inlineinlin"].Status);
+            Assert.Null(tracks["idleidleidl"].Note);
+            Assert.Equal("No YouTube Music results.", tracks["failedfaile"].Note); // a result, not a wait
+            return Task.CompletedTask;
+        });
 }

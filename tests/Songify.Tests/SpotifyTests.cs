@@ -298,6 +298,46 @@ public class SpotifySearchPageTests
         var stale = Page("Search for Queen | Spotify", "a", "b"); // retitled, not refilled yet
         Assert.False(SpotifySearchPage.IsReady(Before, stale, "a,b", false, Soon));
         Assert.True(SpotifySearchPage.IsReady(Before, stale, "a,b", false, Later)); // another query, same songs
+        Assert.True(SpotifySearchPage.MaybePrevious(Before, stale, "Queen", false)); // …or Spotify never refilled it
+        Assert.False(SpotifySearchPage.ProvesSearch(Before, stale)); // so a lost link gets time to show its message
+    }
+
+    [Fact]
+    public void New_songs_or_the_same_search_again_are_this_searchs()
+    {
+        var now = Page("Search for Queen | Spotify", "c", "d");
+        Assert.False(SpotifySearchPage.MaybePrevious(Before, now, "Queen", false));
+        Assert.True(SpotifySearchPage.ProvesSearch(Before, now));
+        Assert.False(SpotifySearchPage.MaybePrevious(Before, Before, "Daft Punk", sameQueryAsBefore: true));
+        Assert.False(SpotifySearchPage.ProvesSearch(Before, Before));
+    }
+
+    [Fact]
+    public void Without_a_window_before_only_a_page_titled_for_the_search_is_its()
+    {
+        Assert.False(SpotifySearchPage.MaybePrevious(null, Page("Search for Queen | Spotify", "c"), "Queen", false));
+        Assert.True(SpotifySearchPage.MaybePrevious(null, Page("Search for Daft+Punk | Spotify", "c"), "Queen", false));
+        Assert.False(SpotifySearchPage.ProvesSearch(null, Page("Search for Queen | Spotify", "c")));
+    }
+
+    [Fact]
+    public void A_search_is_planned_as_the_same_one_again_when_spotify_already_shows_it()
+    {
+        Assert.Equal(("Daft Punk", true), SpotifySearchPage.Plan(Before, "Daft Punk", lastQuery: null, staleIds: null));
+        Assert.Equal(("Queen", true), SpotifySearchPage.Plan(Before, "Queen", lastQuery: "Queen", staleIds: null));
+        Assert.Equal(("Queen", false), SpotifySearchPage.Plan(Before, "Queen", lastQuery: "Daft Punk", staleIds: "x"));
+    }
+
+    [Fact]
+    public void A_stale_search_is_searched_again_in_other_letter_case_so_spotify_reloads_it()
+    {
+        // The last search for Queen came back with Daft Punk's songs, and the page still lists them.
+        var stale = Page("Search for Queen+Bohemian+Rhapsody | Spotify", "a", "b");
+        Assert.Equal(("queen bohemian rhapsody", false), SpotifySearchPage.Plan(stale, "Queen Bohemian Rhapsody", "Queen Bohemian Rhapsody", "a,b"));
+        var lower = Page("Search for queen+bohemian+rhapsody | Spotify", "a", "b");
+        Assert.Equal(("QUEEN BOHEMIAN RHAPSODY", false), SpotifySearchPage.Plan(lower, "Queen Bohemian Rhapsody", "Queen Bohemian Rhapsody", "a,b"));
+        // Another search on a page that still lists them: searched as is, and they aren't taken as its results.
+        Assert.Equal(("Hozier", false), SpotifySearchPage.Plan(stale, "Hozier", "Queen Bohemian Rhapsody", "a,b"));
     }
 
     [Fact]
@@ -321,4 +361,16 @@ public class SpotifySearchPageTests
         Assert.True(SpotifySearchPage.IsReady(null, now, "c", false, Later));
         Assert.False(SpotifySearchPage.IsReady(null, Page("Search for Queen | Spotify"), "", false, Later)); // no songs
     }
+
+    [Theory] // as Spotify 1.312 titles them
+    [InlineData("Search for Rick+Astley+Never+Gonna+Give+You+Up | Spotify", "Rick Astley Never Gonna Give You Up")]
+    [InlineData("Search for Guns%2BN'%2BRoses%2BSweet%2BChild%2BO'%2BMine%2C%2B%26%2BBeyoncé%2B100% | Spotify", "Guns N' Roses Sweet Child O' Mine, & Beyoncé 100%")]
+    [InlineData("Search for daft+punk | Spotify", "Daft Punk")]
+    public void A_search_page_is_known_by_its_title(string title, string query) => Assert.True(Page(title).IsSearchFor(query));
+
+    [Theory]
+    [InlineData("Search for Daft+Punk+Get+Lucky | Spotify", "Daft Punk")]
+    [InlineData("Listen to Random Access Memories - Album by Daft Punk | Spotify", "Daft Punk")]
+    [InlineData("Spotify Free", "Daft Punk")]
+    public void Another_page_is_not_the_search(string title, string query) => Assert.False(Page(title).IsSearchFor(query));
 }
