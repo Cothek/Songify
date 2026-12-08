@@ -44,7 +44,11 @@ public enum RecordingPhase
 /// </param>
 /// <param name="StillWanted">False once the user turned Spotify recording off or removed the song: the recorder gives up (<see cref="SpotifyFailure.TurnedOff"/>).</param>
 /// <param name="Held">True while an update waits to restart Songify: don't start recording (keep waiting).</param>
-public sealed record RecordingOptions(Func<TimeSpan?> RequiredIdle, Func<bool> StillWanted, Func<bool> Held);
+/// <param name="Paused">
+/// True while the user paused recording: don't start recording, and stop one under way (it's recorded again from its
+/// start once resumed).
+/// </param>
+public sealed record RecordingOptions(Func<TimeSpan?> RequiredIdle, Func<bool> StillWanted, Func<bool> Held, Func<bool> Paused);
 
 public enum SpotifyFailure
 {
@@ -91,7 +95,7 @@ public interface ISpotifyRecorder
     /// trimmed to the song. Recordings run one at a time. Throws <see cref="SpotifyRecordingException"/>.
     /// <paramref name="phase"/> reports what it does; while <see cref="RecordingPhase.WaitingForIdle"/> also why the PC
     /// isn't idle yet, to follow "because" ("this PC was used 2 min ago"), again whenever that changes. Null: held
-    /// (<see cref="RecordingOptions.Held"/>).
+    /// or paused (<see cref="RecordingOptions.Held"/>, <see cref="RecordingOptions.Paused"/>).
     /// </summary>
     Task<SpotifyRecording> RecordAsync(
         SpotifySongRequest song, RecordingOptions options, string workDir, Action<RecordingPhase, string?> phase, CancellationToken ct);

@@ -281,6 +281,28 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task Pausing_recording_reaches_the_recorder_and_the_waiting_song_says_so()
+    {
+        var (job, track) = Job();
+        var settings = Settings.Clone();
+        settings.SpotifyRecordingPaused = true;
+        var notes = new List<string?>();
+        track.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(TrackRecord.Note)) notes.Add(track.Note); };
+        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.TurnedOff, "Recording from Spotify was turned off."))
+        {
+            Waiting = [null],
+        };
+
+        await Processor(recorder).RecordAsync(job, () => settings, CancellationToken.None);
+
+        Assert.Equal(TrackProcessor.PausedNote, notes[0]);
+        Assert.True(recorder.LastOptions!.Paused());
+        Assert.False(recorder.LastOptions.Held()); // not an update: that one doesn't stop a recording under way
+        settings.SpotifyRecordingPaused = false; // read live: resuming reaches a recording already waiting
+        Assert.False(recorder.LastOptions.Paused());
+    }
+
+    [Fact]
     public async Task A_song_spotify_does_not_have_goes_to_youtube()
     {
         var recorder = new FakeRecorder(() => null) { Search = [new("2dTdMZKVM5u3Hx9zDkoEJi", "Get Bloody (Get Lucky Parody)", ["Tobuscus"])] };

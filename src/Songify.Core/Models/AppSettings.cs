@@ -38,6 +38,12 @@ public sealed class AppSettings
 
     public int SpotifyIdleMinutes { get; set; } = 5;
 
+    /// <summary>
+    /// The user paused Spotify recording (main window): songs wait for it, and one being recorded stops and is recorded
+    /// again once resumed. Kept across restarts.
+    /// </summary>
+    public bool SpotifyRecordingPaused { get; set; }
+
     /// <summary>Minimum match score (0..1) to accept a YouTube Music candidate.</summary>
     public double MinMatchScore { get; set; } = 0.70;
 
