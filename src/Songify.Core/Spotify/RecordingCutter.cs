@@ -69,10 +69,13 @@ public static class RecordingCutter
 
     private static int? FirstSound(IReadOnlyList<float> blockDb, int from, int to)
     {
-        for (var i = from; i < to; i++)
+        for (var i = Math.Max(0, from); i < to; i++)
             if (!IsSilent(blockDb[i])) return i;
         return null;
     }
+
+    /// <summary>Whether every block from <paramref name="from"/> on is silent (also when there are none).</summary>
+    public static bool SilentFrom(IReadOnlyList<float> blockDb, int from) => FirstSound(blockDb, from, blockDb.Count) is null;
 
     public static bool IsSilent(float db) => db < SilenceDb;
 

@@ -19,6 +19,16 @@ public class RecordingCutterTests
         parts.SelectMany(p => Enumerable.Repeat(p.Loud ? Loud : Silent, (int)Math.Round(p.Seconds * 100))).ToList();
 
     [Fact]
+    public void Silent_from_checks_only_the_blocks_from_the_song_on()
+    {
+        Assert.True(RecordingCutter.SilentFrom(Envelope((10, false)), 0)); // nothing reached this PC
+        Assert.True(RecordingCutter.SilentFrom(Envelope((2, true), (10, false)), 200)); // only the sound before counts as not the song's
+        Assert.False(RecordingCutter.SilentFrom(Envelope((10, false), (0.01, true)), 0)); // one loud block is sound
+        Assert.False(RecordingCutter.SilentFrom(Envelope((0.01, true)), -5)); // a start before the capture counts from its start
+        Assert.True(RecordingCutter.SilentFrom(Envelope((1, true)), 500)); // no blocks since: the recorder checks for that first
+    }
+
+    [Fact]
     public void Song_after_leading_silence_is_cut_at_its_first_sound_and_last_sound()
     {
         // 5 s of nothing while Spotify starts, the 30 s song, then 1 s of silence before the next change.

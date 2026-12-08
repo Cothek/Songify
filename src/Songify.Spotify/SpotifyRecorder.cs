@@ -25,6 +25,15 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(5);
     /// <summary>How long to wait for the song: Free plays up to about a minute of ads first.</summary>
     private static readonly TimeSpan PlayTimeout = TimeSpan.FromMinutes(2);
+    /// <summary>
+    /// A song that is still silent this long after it started plays elsewhere (Spotify Connect) or is muted; songs with
+    /// that much digital silence at the start are rare enough.
+    /// </summary>
+    private static readonly TimeSpan SoundCheckAfter = TimeSpan.FromSeconds(10);
+    /// <summary>A link plays its song within about 4 s; Spotify still paused after this gets play pressed.</summary>
+    private static readonly TimeSpan NudgeAfter = TimeSpan.FromSeconds(8);
+    /// <summary>A song that stops this soon after starting is waited for again (Free plays ads first), not cut.</summary>
+    private static readonly TimeSpan FalseStartWithin = TimeSpan.FromSeconds(15);
     /// <summary>Watch for a lost link this long: past <see cref="SpotifyApp.LinkLostWithin"/>, with room for a slow PC.</summary>
     private static readonly TimeSpan LinkWatch = TimeSpan.FromSeconds(30);
     /// <summary>Stop this long after the song should have ended, if Spotify doesn't report anything new.</summary>
@@ -78,9 +87,9 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                 phase(RecordingPhase.Recording, null);
                 var recorded = await RecordOnceAsync(match.Track, abortOnInput: options.RequiredIdle() is not null, workDir, ct);
                 if (recorded is { } done) return new SpotifyRecording(done.Path, match, done.Album, done.AlbumArtist);
+                // Interrupted by PC use, or moved back from another device: try again.
                 if (++interruptions >= MaxInterruptions)
-                    throw new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted by keyboard or mouse use.");
-                AppLog.Info($"Stopped recording \"{match.Track.Title}\" because the PC is in use; it will be recorded once it's idle again");
+                    throw new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted.");
             }
         }
         finally
@@ -118,6 +127,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         var spotifyPid = await EnsureSpotifyRunningAsync(ct);
         await SpotifyApp.WaitUntilRespondingAsync(ct); // before opening the song's link
         _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
+        await PlayHereAsync(ct); // else the song plays on another device of the account, out of reach
         var inputAtStart = UserActivity.LastInputTick();
         var capturePath = Path.Combine(workDir, "capture.wav");
 
@@ -134,8 +144,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
             TypedEventHandler<Session, PlaybackInfoChangedEventArgs> onPlayback = (_, _) => Volatile.Write(ref lastEvent, capture.Blocks);
             Session? CurrentSession()
             {
-                var session = _manager.GetSessions().FirstOrDefault(s =>
-                    s.SourceAppUserModelId.Contains("Spotify", StringComparison.OrdinalIgnoreCase));
+                var session = SpotifySession();
                 if (session is not null && !ReferenceEquals(session, hooked))
                 {
                     Unhook();
@@ -157,9 +166,15 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
             {
                 using (_mute.Mute())
                 {
+                    // A link restarts a paused song from its start, but one still playing (say, the song itself,
+                    // tried before) just plays on.
+                    await TryPauseAsync(CurrentSession(), ct);
                     var link = SpotifyApp.Open(track.Uri);
                     var opened = Stopwatch.StartNew();
-                    Stopwatch? playing = null;
+                    var openedAt = DateTimeOffset.Now;
+                    Stopwatch? playing = null, unread = null;
+                    bool soundChecked = false, reopened = false;
+                    var nudged = Stopwatch.StartNew();
                     (string? Title, string? Artist) seen = default;
 
                     while (nextChange < 0)
@@ -168,18 +183,27 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                         if (abortOnInput && UserActivity.LastInputTick() != inputAtStart)
                         {
                             await TryPauseAsync(CurrentSession(), ct);
+                            AppLog.Info($"Stopped recording \"{track.Title}\" because the PC is in use; it will be recorded once it's idle again");
                             return null;
                         }
 
                         var session = CurrentSession();
-                        var now = await ReadAsync(session, ct);
-                        var ours = now.Playing && SpotifyTrackResolver.IsSameSong(track, now.Title, now.Artist);
+                        var read = await ReadAsync(session, ct);
+                        var now = read ?? new NowPlaying();
+                        unread = read is null ? unread ?? Stopwatch.StartNew() : null;
+                        var sameSong = SpotifyTrackResolver.IsSameSong(track, now.Title, now.Artist);
+                        // A read that failed (Spotify busy) doesn't end the song, unless they keep failing.
+                        var ours = read is null && playing is not null && unread!.Elapsed < EndGrace
+                                   || now.Playing && sameSong;
                         if (playing is null)
                         {
                             if (ours)
                             {
                                 songChange = RecentEvent(Volatile.Read(ref lastEvent), capture.Blocks);
                                 playing = Stopwatch.StartNew();
+                                // Spotify updates the position only every few seconds: an older one is from before the link.
+                                if (now.PositionSeconds > 3 && now.PositionUpdated > openedAt)
+                                    AppLog.Info($"Spotify started \"{track.Title}\" {now.PositionSeconds:0} s in");
                             }
                             else if (opened.Elapsed < LinkWatch && link.Failed())
                                 throw new SpotifyRecordingException(SpotifyFailure.NotResponding, "Spotify didn't respond to the song's link.");
@@ -190,8 +214,34 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                                     ? "Spotify didn't play the song. Check that Spotify is signed in."
                                     : $"Spotify played \"{seen.Title}\" by {seen.Artist} instead of the song (Free accounts have a daily limit on choosing songs).");
                             }
-                            if (now.Title is not null) seen = (now.Title, now.Artist);
+                            else if (read is { Playing: false } && opened.Elapsed > NudgeAfter && nudged.Elapsed > NudgeAfter
+                                     && !(sameSong && now.PositionSeconds > 1))
+                            {
+                                // Spotify Free stays paused on an ad it had queued (the last song's pause stopped it
+                                // there): the link doesn't start it. Played, the ads run and the song follows. Not the
+                                // song itself paused partway (a retry): a slow link restarts it from its start.
+                                // Muted, so also fine when the user paused it meanwhile.
+                                nudged.Restart();
+                                await TryPlayAsync(session, ct);
+                            }
+                            // Not the song itself, shown but not playing: the note would say Spotify played it instead.
+                            if (now.Title is not null && !sameSong) seen = (now.Title, now.Artist);
                             continue;
+                        }
+
+                        // A capture that failed is reported below, as its own failure.
+                        if (!soundChecked && playing.Elapsed > SoundCheckAfter && capture.Failure is null && capture.Blocks > songChange)
+                        {
+                            soundChecked = true;
+                            if (capture.SilentSince(songChange))
+                            {
+                                await TryPauseAsync(session, ct);
+                                // Another device took playback after the check before the link: back here, record it again now.
+                                if (await PlayHereAsync(ct)) return null;
+                                // Plays here (or Spotify's labels can't be read): this song is silent, or Spotify is muted.
+                                throw new SpotifyRecordingException(SpotifyFailure.WrongLength,
+                                    $"No sound reached this PC in the song's first {SoundCheckAfter.TotalSeconds:0} s. Check that Spotify isn't muted.");
+                            }
                         }
 
                         if (ours)
@@ -201,7 +251,29 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                             albumArtist ??= now.AlbumArtist;
                         }
                         var expected = reportedSeconds > 0 ? reportedSeconds : track.DurationSeconds ?? 0;
-                        if (!ours) nextChange = RecentEvent(Volatile.Read(ref lastEvent), capture.Blocks); // the next track, an ad, or stopped
+                        if (!ours && !reopened && playing.Elapsed < FalseStartWithin)
+                        {
+                            // Spotify stopped the song it just started (seen once, 4 s in; Free may play ads first).
+                            // Opened again, it starts over from its start, once any ads ran.
+                            AppLog.Info($"Spotify stopped \"{track.Title}\" {playing.Elapsed.TotalSeconds:0} s in; opening it again");
+                            reopened = true;
+                            await TryPauseAsync(session, ct);
+                            link = SpotifyApp.Open(track.Uri);
+                            opened.Restart();
+                            openedAt = DateTimeOffset.Now;
+                            nudged.Restart();
+                            playing = null;
+                            soundChecked = false;
+                            continue;
+                        }
+                        if (!ours)
+                        {
+                            nextChange = RecentEvent(Volatile.Read(ref lastEvent), capture.Blocks); // the next track, an ad, or stopped
+                            if (expected > 0 && playing.Elapsed.TotalSeconds < expected - LengthToleranceSeconds)
+                                AppLog.Info(read is null
+                                    ? $"Spotify stopped answering {playing.Elapsed:m\\:ss} into \"{track.Title}\""
+                                    : $"Spotify reported \"{now.Title ?? "nothing"}\" ({(now.Playing ? "playing" : "not playing")}) {playing.Elapsed:m\\:ss} into \"{track.Title}\"");
+                        }
                         else if (expected > 0 && playing.Elapsed.TotalSeconds > expected + EndGrace.TotalSeconds)
                             nextChange = capture.Blocks;
                     }
@@ -245,31 +317,54 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
         return lastEvent >= now - maxAge ? Math.Min(lastEvent, now) : Math.Max(0, now - onePoll);
     }
 
-    private readonly record struct NowPlaying(string? Title, string? Artist, string? Album, string? AlbumArtist, bool Playing, double EndSeconds);
+    private readonly record struct NowPlaying(string? Title, string? Artist, string? Album, string? AlbumArtist, bool Playing,
+        double EndSeconds, double PositionSeconds, DateTimeOffset PositionUpdated);
 
-    /// <summary>What Spotify reports; nothing when the session is gone (Spotify quit) or not answering.</summary>
-    private static async Task<NowPlaying> ReadAsync(Session? session, CancellationToken ct)
+    /// <summary>What Spotify reports: nothing when the session is gone (Spotify quit), null when it didn't answer.</summary>
+    private static async Task<NowPlaying?> ReadAsync(Session? session, CancellationToken ct)
     {
-        if (session is null) return default;
+        if (session is null) return new NowPlaying(); // nothing playing (not null: that's "didn't answer")
         try
         {
             var media = await session.TryGetMediaPropertiesAsync().AsTask(ct).WaitAsync(CallTimeout, ct);
             var playing = session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            var end = session.GetTimelineProperties().EndTime.TotalSeconds;
-            return new NowPlaying(Blank(media.Title), Blank(media.Artist), Blank(media.AlbumTitle), Blank(media.AlbumArtist), playing, end);
+            var timeline = session.GetTimelineProperties();
+            return new NowPlaying(Blank(media.Title), Blank(media.Artist), Blank(media.AlbumTitle), Blank(media.AlbumArtist), playing,
+                timeline.EndTime.TotalSeconds, timeline.Position.TotalSeconds, timeline.LastUpdatedTime);
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException or TimeoutException)
         {
-            return default;
+            return null;
+        }
+    }
+
+    private Session? SpotifySession() => _manager?.GetSessions().FirstOrDefault(s =>
+        s.SourceAppUserModelId.Contains("Spotify", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Moves Spotify's playback here from another device of the account, muted and paused: Spotify Connect keeps
+    /// playing whatever played there. Whether it was moved.
+    /// </summary>
+    private async Task<bool> PlayHereAsync(CancellationToken ct)
+    {
+        using (_mute.Mute())
+        {
+            if (await SpotifyDevice.PlayHereAsync(ct) is null) return false;
+            await TryPauseAsync(SpotifySession(), ct);
+            return true;
         }
     }
 
     private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
-    private static async Task TryPauseAsync(Session? session, CancellationToken ct)
+    private static Task TryPauseAsync(Session? session, CancellationToken ct) => TryAsync(session, s => s.TryPauseAsync(), ct);
+
+    private static Task TryPlayAsync(Session? session, CancellationToken ct) => TryAsync(session, s => s.TryPlayAsync(), ct);
+
+    private static async Task TryAsync(Session? session, Func<Session, IAsyncOperation<bool>> call, CancellationToken ct)
     {
         if (session is null) return;
-        try { await session.TryPauseAsync().AsTask(ct).WaitAsync(CallTimeout, ct); }
+        try { await call(session).AsTask(ct).WaitAsync(CallTimeout, ct); }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException or TimeoutException) { }
     }
 
