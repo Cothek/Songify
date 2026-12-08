@@ -78,6 +78,10 @@ public sealed class TrackProcessor(
     /// <summary>The last failure was the internet connection's, not Spotify's: it doesn't count.</summary>
     internal void ForgiveNotResponding() => _notRespondingInARow = Math.Max(0, _notRespondingInARow - 1);
 
+    /// <summary>Why recordings pause, shown on the other songs (they'd fail the same way).</summary>
+    internal const string NotRespondingPause = "Spotify didn't respond (restart it if this keeps happening)";
+    internal const string PlaysElsewherePause = "Spotify plays on another device (in Spotify, choose This computer under Connect to a device)";
+
     private static readonly object OutputLock = new();
 
     /// <summary>A song waiting for the recorder (it records one at a time).</summary>
@@ -178,14 +182,15 @@ public sealed class TrackProcessor(
         var failure = (ex as SpotifyRecordingException)?.Failure;
         if (failure == SpotifyFailure.TurnedOff) return RecordOutcome.TurnedOff;
         // Any other answer (it searched, played something…) means Spotify responds again.
-        _notRespondingInARow = failure == SpotifyFailure.NotResponding ? _notRespondingInARow + 1 : 0;
+        var stuck = failure is SpotifyFailure.NotResponding or SpotifyFailure.PlaysElsewhere;
+        _notRespondingInARow = stuck ? _notRespondingInARow + 1 : 0;
         if (failure == SpotifyFailure.NotFound) return new RecordOutcome(FromYouTube: true, WhyNotSpotify: NotOnSpotify);
 
         var worthRetrying = failure is SpotifyFailure.DidNotPlay or SpotifyFailure.Interrupted
-                            || failure == SpotifyFailure.NotResponding && _notRespondingInARow < RecordAttempts;
+                            || stuck && _notRespondingInARow < RecordAttempts;
         if (worthRetrying && ++job.FailedAttempts < RecordAttempts)
         {
-            var retryAt = DateTimeOffset.Now + (failure == SpotifyFailure.NotResponding ? NotRespondingRetryDelay : DidNotPlayRetryDelay);
+            var retryAt = DateTimeOffset.Now + (stuck ? NotRespondingRetryDelay : DidNotPlayRetryDelay);
             track.Status = TrackStatus.WaitingToRecord;
             track.Note = $"{ex.Message} Trying again at {retryAt:t}.";
             AppLog.Warn($"{track.OriginalTitle}: {track.Note}");
@@ -193,6 +198,7 @@ public sealed class TrackProcessor(
             {
                 SpotifyFailure.DidNotPlay => "Spotify didn't play the last song",
                 SpotifyFailure.NotResponding => NotRespondingPause,
+                SpotifyFailure.PlaysElsewhere => PlaysElsewherePause,
                 _ => null, // interrupted by PC use: other songs can go ahead
             });
         }
@@ -202,8 +208,6 @@ public sealed class TrackProcessor(
         AppLog.Warn($"Spotify recording failed for \"{track.OriginalTitle}\": {reason}");
         return new RecordOutcome(FromYouTube: true, WhyNotSpotify: $"Spotify recording failed: {reason.TrimEnd('.')}");
     }
-
-    internal const string NotRespondingPause = "Spotify didn't respond (restart it if this keeps happening)";
 
     /// <summary>Reads the tags of a saved song's file.</summary>
     public Task<FileTags> ReadSavedTagsAsync(TrackRecord track, CancellationToken ct) =>

@@ -110,6 +110,12 @@ internal sealed class ProcessCapture : IDisposable
         }
     }
 
+    /// <summary>Whether every block from <paramref name="fromBlock"/> on is silent (nothing played, or it played elsewhere).</summary>
+    public bool SilentSince(int fromBlock)
+    {
+        lock (_lock) return RecordingCutter.SilentFrom(_envelope, fromBlock);
+    }
+
     /// <summary>Stops recording, closes the file and returns the envelope.</summary>
     public float[] Stop()
     {

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows.Automation;
 using Songify.Core.Infrastructure;
@@ -113,7 +112,7 @@ internal static partial class SpotifySearch
     {
         try
         {
-            var page = SpotifyApp.Windows().Select(Page).FirstOrDefault(d => d is not null);
+            var page = SpotifyApp.Windows().Select(SpotifyApp.Page).FirstOrDefault(d => d is not null);
             if (page is null) return null;
 
             // Each result list comes back whole in one call: asking per row and per link (hundreds of calls) kept
@@ -145,27 +144,11 @@ internal static partial class SpotifySearch
             }
             return new SpotifySearchPage(page.Current.Name, results);
         }
-        catch (Exception ex) when (IsBusy(ex))
+        catch (Exception ex) when (SpotifyApp.IsBusy(ex))
         {
             return null; // Spotify re-rendered the page while it was being read, or is busy
         }
     }
-
-    /// <summary>The web page shown in <paramref name="window"/>; null for another window (a dialog) or one that just closed.</summary>
-    private static AutomationElement? Page(IntPtr window)
-    {
-        try
-        {
-            return AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants, Is(ControlType.Document));
-        }
-        catch (Exception ex) when (IsBusy(ex))
-        {
-            return null;
-        }
-    }
-
-    private static bool IsBusy(Exception ex) =>
-        ex is ElementNotAvailableException or COMException or ArgumentException or InvalidOperationException or TimeoutException;
 
     /// <summary>The links under <paramref name="element"/>, from its cached subtree.</summary>
     private static IEnumerable<AutomationElement> Links(AutomationElement element)

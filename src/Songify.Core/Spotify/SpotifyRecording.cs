@@ -55,6 +55,11 @@ public enum SpotifyFailure
     /// song's results in time. Worth retrying later; other songs would fail the same way meanwhile.
     /// </summary>
     NotResponding,
+    /// <summary>
+    /// Spotify plays on another device of the account (Spotify Connect) and couldn't be moved to this PC. Retried like
+    /// <see cref="NotResponding"/>: other songs would fail the same way meanwhile.
+    /// </summary>
+    PlaysElsewhere,
     /// <summary>Spotify's search has no song that matches.</summary>
     NotFound,
     /// <summary>Spotify played something else or nothing (e.g. the Free daily limit). Worth retrying later.</summary>

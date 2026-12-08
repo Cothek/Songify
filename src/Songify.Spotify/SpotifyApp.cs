@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
 using Songify.Core.Infrastructure;
 using Songify.Core.Spotify;
 
@@ -89,6 +90,24 @@ internal static partial class SpotifyApp
         .Select(p => p.MainWindowHandle)
         .Where(h => h != IntPtr.Zero)
         .ToList());
+
+    /// <summary>The web page shown in <paramref name="window"/>; null for another window (a dialog) or one that just closed.</summary>
+    public static AutomationElement? Page(IntPtr window)
+    {
+        try
+        {
+            return AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
+        }
+        catch (Exception ex) when (IsBusy(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a UI Automation call failed because Spotify re-rendered, closed a window, or is busy.</summary>
+    public static bool IsBusy(Exception ex) =>
+        ex is ElementNotAvailableException or COMException or ArgumentException or InvalidOperationException or TimeoutException;
 
     private static HashSet<int> ProcessIds() => WithProcesses(processes => processes.Select(p => p.Id).ToHashSet());
 

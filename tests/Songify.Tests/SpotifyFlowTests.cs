@@ -109,7 +109,7 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
     [Fact]
     public async Task A_recording_interrupted_by_pc_use_is_retried_without_pausing_other_songs()
     {
-        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted by keyboard or mouse use."));
+        var recorder = new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.Interrupted, "The recording kept getting interrupted."));
 
         var outcome = await Processor(recorder).RecordAsync(Job().Job, () => Settings, CancellationToken.None);
 
@@ -136,6 +136,19 @@ public sealed class SpotifyRecordingFlowTests : IDisposable
 
         var outcome = await processor.RecordAsync(job, () => Settings, CancellationToken.None);
         Assert.Equal(new RecordOutcome(FromYouTube: true, WhyNotSpotify: "Spotify recording failed: Spotify isn't responding"), outcome);
+    }
+
+    [Fact]
+    public async Task A_spotify_playing_on_another_device_pauses_recordings_with_its_own_note()
+    {
+        var processor = Processor(new FakeRecorder(() => new SpotifyRecordingException(SpotifyFailure.PlaysElsewhere, "Spotify plays on BOHEMOTH, not on this PC.")));
+        Task<RecordOutcome> Next() => processor.RecordAsync(Job().Job, () => Settings, CancellationToken.None);
+
+        var retry = await Next();
+        Assert.Equal(TrackProcessor.PlaysElsewherePause, retry.PausedBecause);
+        Assert.InRange(retry.RetryAt!.Value - DateTimeOffset.Now, TimeSpan.FromMinutes(14), TrackProcessor.NotRespondingRetryDelay);
+        Assert.NotNull((await Next()).RetryAt);
+        Assert.True((await Next()).FromYouTube); // counts toward the same in-a-row limit as a hung Spotify
     }
 
     [Fact]
