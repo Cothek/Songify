@@ -157,6 +157,8 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
 
         float[] envelope;
         int songChange = -1, nextChange = -1;
+        // Whether Spotify reported the song's end (another track, an ad, or stopped), not silent past its end or not answering.
+        var endReported = false;
         double reportedSeconds = 0;
         using (var capture = await ProcessCapture.StartAsync(spotifyPid, capturePath))
         {
@@ -276,7 +278,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
 
                         if (ours)
                         {
-                            reportedSeconds = Math.Max(reportedSeconds, now.EndSeconds);
+                            reportedSeconds = ReportedLength.Update(reportedSeconds, now.EndSeconds, now.PositionSeconds);
                             album ??= now.Album;
                             albumArtist ??= now.AlbumArtist;
                         }
@@ -299,6 +301,7 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                         if (!ours)
                         {
                             nextChange = RecentEvent(Volatile.Read(ref lastEvent), capture.Blocks); // the next track, an ad, or stopped
+                            endReported = read is not null;
                             if (expected > 0 && playing.Elapsed.TotalSeconds < expected - LengthToleranceSeconds)
                                 AppLog.Info(read is null
                                     ? $"Spotify stopped answering {playing.Elapsed:m\\:ss} into \"{track.Title}\""
@@ -320,12 +323,15 @@ public sealed class SpotifyRecorder : ISpotifyRecorder
                 throw new SpotifyRecordingException(SpotifyFailure.WrongLength, $"The recording failed: {failure}.");
         }
 
-        var song = RecordingCutter.FindSong(envelope, songChange, Math.Max(nextChange, songChange));
+        double? expectedLength = reportedSeconds > 0 ? reportedSeconds : track.DurationSeconds;
+        // The song's silent ending is kept only up to where Spotify reported its end: sound that stopped while Spotify
+        // still showed the song (a stall, cut at the time limit) must fail the length check, not be padded with silence.
+        var songBlocks = endReported ? (int)Math.Round((expectedLength ?? 0) * 1000 / RecordingCutter.BlockMs) : 0;
+        var song = RecordingCutter.FindSong(envelope, songChange, Math.Max(nextChange, songChange), songBlocks);
         if (song is not { } cut)
             throw new SpotifyRecordingException(SpotifyFailure.WrongLength, "The recording was silent. Keep Spotify's volume at 100% and don't mute it.");
 
         var recorded = TimeSpan.FromMilliseconds((cut.End - cut.Start) * RecordingCutter.BlockMs);
-        double? expectedLength = reportedSeconds > 0 ? reportedSeconds : track.DurationSeconds;
         if (expectedLength is double secs && Math.Abs(recorded.TotalSeconds - secs) > LengthToleranceSeconds)
             throw new SpotifyRecordingException(SpotifyFailure.WrongLength,
                 $"Recorded {recorded:m\\:ss} but the song is {TimeSpan.FromSeconds(secs):m\\:ss} long.");

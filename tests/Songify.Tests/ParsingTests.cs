@@ -131,6 +131,15 @@ public class ParsingTests
     }
 
     [Fact]
+    public void A_compilations_songs_are_named_after_their_own_artist()
+    {
+        Assert.Equal("Maree Docia - At Last, Sunrise", FileNamer.BuildBaseName("{artist} - {title}",
+            new TrackTags("At Last, Sunrise", "Maree Docia", "KEEN: Complete Concentration Vol. 1", "Various Artists", null), "id1"));
+        Assert.Equal("Daft Punk - Get Lucky", FileNamer.BuildBaseName("{artist} - {title}",
+            new TrackTags("Get Lucky", "Daft Punk, Pharrell Williams", "Random Access Memories", "Daft Punk", null), "id1"));
+    }
+
+    [Fact]
     public void Year_token_is_filled_and_empty_brackets_are_dropped()
     {
         const string template = "{artist} - {title} ({year}) [{album}]";

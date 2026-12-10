@@ -10,12 +10,15 @@ public static partial class FileNamer
 
     /// <summary>
     /// Fills the template ({artist}, {title}, {album}, {year}, {id}) and makes it a safe file name.
-    /// {artist} is the primary artist; featured artists are usually in the title already.
+    /// {artist} is the primary artist (the album artist); featured artists are usually in the title already. A
+    /// compilation's album artist ("Various Artists") names no one, so its songs take their own artist.
     /// </summary>
     public static string BuildBaseName(string template, TrackTags tags, string videoId)
     {
+        var artist = tags.AlbumArtist is { } albumArtist && !albumArtist.Equals("Various Artists", StringComparison.OrdinalIgnoreCase)
+            ? albumArtist : tags.Artist ?? tags.AlbumArtist;
         var name = template
-            .Replace("{artist}", tags.AlbumArtist ?? tags.Artist ?? "", StringComparison.OrdinalIgnoreCase)
+            .Replace("{artist}", artist ?? "", StringComparison.OrdinalIgnoreCase)
             .Replace("{title}", tags.Title, StringComparison.OrdinalIgnoreCase)
             .Replace("{album}", tags.Album ?? "", StringComparison.OrdinalIgnoreCase)
             .Replace("{year}", tags.Year?.ToString(CultureInfo.InvariantCulture) ?? "", StringComparison.OrdinalIgnoreCase)

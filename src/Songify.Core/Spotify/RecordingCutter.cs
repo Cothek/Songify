@@ -28,8 +28,10 @@ public static class RecordingCutter
     /// <summary>
     /// [Start, End) in blocks, or null when there's no sound. <paramref name="songChange"/> is the block where
     /// Spotify reported the song; <paramref name="nextChange"/> where it reported anything else (or capture end).
+    /// <paramref name="songBlocks"/>, the song's length when known, keeps a song's own silent ending (some tracks end
+    /// in seconds of silence): the cut then runs to that length, though never past <paramref name="nextChange"/>.
     /// </summary>
-    public static (int Start, int End)? FindSong(IReadOnlyList<float> blockDb, int songChange, int nextChange)
+    public static (int Start, int End)? FindSong(IReadOnlyList<float> blockDb, int songChange, int nextChange, int songBlocks = 0)
     {
         nextChange = Math.Min(nextChange, blockDb.Count);
         songChange = Math.Clamp(songChange, 0, nextChange);
@@ -46,7 +48,8 @@ public static class RecordingCutter
 
         var end = nextChange;
         while (end > start && IsSilent(blockDb[end - 1])) end--;
-        return end > start ? (start.Value, end) : null;
+        if (end <= start) return null;
+        return (start.Value, Math.Max(end, Math.Min(nextChange, start.Value + songBlocks)));
     }
 
     /// <summary>

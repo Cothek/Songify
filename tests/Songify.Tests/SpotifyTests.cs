@@ -90,6 +90,34 @@ public class RecordingCutterTests
     }
 
     [Fact]
+    public void A_songs_own_silent_ending_is_kept_when_its_length_is_known()
+    {
+        // The 12 s song's last 5 s are silence (seen: "At Last, Sunrise", 2:02 with 5.6 s of silence at the end),
+        // then Spotify reports the next track 0.5 s later.
+        var env = Envelope((1, false), (7, true), (5.5, false), (3, true));
+        var song = RecordingCutter.FindSong(env, songChange: 90, nextChange: 1350, songBlocks: 1200);
+        Assert.Equal((100, 1300), song);
+    }
+
+    [Fact]
+    public void The_next_tracks_length_at_a_track_change_is_ignored()
+    {
+        var length = ReportedLength.Update(0, 189, 0);              // the song's first read, at its start
+        length = ReportedLength.Update(length, 189, 92);            // inside the song
+        Assert.Equal(189, ReportedLength.Update(length, 283, 0));   // still the song's title, the next track's length
+        Assert.Equal(190, ReportedLength.Update(length, 190, 4.5)); // a corrected length from inside the song counts
+        Assert.Equal(189, ReportedLength.Update(length, 0, 100));   // no length: keep the known one
+    }
+
+    [Fact]
+    public void A_known_length_never_reaches_past_the_next_change()
+    {
+        var env = Envelope((1, false), (7, true), (2, false), (3, true));
+        var song = RecordingCutter.FindSong(env, songChange: 90, nextChange: 1000, songBlocks: 1200);
+        Assert.Equal((100, 1000), song);
+    }
+
+    [Fact]
     public void A_silent_capture_has_no_song()
     {
         var env = Envelope((10, false));
