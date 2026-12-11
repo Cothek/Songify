@@ -93,6 +93,13 @@ public sealed class TrackRecord : INotifyPropertyChanged
     [JsonIgnore]
     public string DisplayTitle => Title ?? OriginalTitle;
 
+    /// <summary>
+    /// Orders the Status column as it reads: by <see cref="Status"/>, with "Saved – check" (Done and
+    /// <see cref="NeedsReview"/>) a group of its own right after "Saved".
+    /// </summary>
+    [JsonIgnore]
+    public int StatusOrder => (int)Status * 2 + (Status == TrackStatus.Done && NeedsReview ? 1 : 0);
+
     private readonly object _claimLock = new();
 
     /// <summary>Atomically moves Queued → Matching. Only the worker that gets true may process the track.</summary>
@@ -171,6 +178,8 @@ public sealed class TrackRecord : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         if (name == nameof(Status))
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsInProgress)));
+        if (name is nameof(Status) or nameof(NeedsReview))
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StatusOrder)));
         if (name == nameof(Title))
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayTitle)));
     }
