@@ -6,8 +6,15 @@ namespace Songify.Core.Models;
 /// </summary>
 public sealed class AppSettings
 {
+    /// <summary>The music folder: songs go here when the user moves them to the library ("Move to library").</summary>
     public string OutputFolder { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "Songify");
+
+    /// <summary>Where new songs are saved, recorded or downloaded, until the user moves them to <see cref="OutputFolder"/>.</summary>
+    public string RecordingFolder { get; set; } = DefaultRecordingFolder;
+
+    public static readonly string DefaultRecordingFolder =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "Songify recordings");
 
     public AudioFormat Format { get; set; } = AudioFormat.Mp3;
     public int BitrateKbps { get; set; } = 320;
@@ -83,6 +90,7 @@ public sealed class AppSettings
         var defaults = new AppSettings();
         Playlists ??= [];
         PlaylistTitles ??= [];
+        if (string.IsNullOrWhiteSpace(RecordingFolder) || !Path.IsPathFullyQualified(RecordingFolder)) RecordingFolder = DefaultRecordingFolder;
         if (!Enum.IsDefined(Format)) Format = defaults.Format;
         if (!Enum.IsDefined(Theme)) Theme = defaults.Theme;
         if (SpotifyIdleMinutes < 1) SpotifyIdleMinutes = defaults.SpotifyIdleMinutes;

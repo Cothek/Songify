@@ -232,6 +232,12 @@ public sealed class TrackProcessor(
         get { lock (_editing) return _editing.Count > 0; }
     }
 
+    /// <summary>This song's file is being saved by an edit or moved to the library right now.</summary>
+    public bool IsBeingSaved(TrackRecord track)
+    {
+        lock (_editing) return _editing.Contains(track.VideoId);
+    }
+
     /// <summary>
     /// Writes new tags into a saved song's file (the audio is copied, not re-encoded; other tags and the cover are
     /// kept), renames it from the file name template, and marks the song checked. If the file can't be replaced
@@ -269,6 +275,51 @@ public sealed class TrackProcessor(
                 track.MarkChecked();
                 if (renameProblem is not null) track.Note = renameProblem;
             });
+        }
+        finally
+        {
+            lock (_editing) _editing.Remove(track.VideoId);
+        }
+    }
+
+    /// <summary>
+    /// Moves a song waiting in the recording folder to the music folder (<see cref="AppSettings.OutputFolder"/>), under
+    /// the same name, or "(2)"… if the library has one. The song keeps its "check" flag: moving and checking are apart.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">It isn't waiting to be moved, is being edited, or its file is gone.</exception>
+    /// <exception cref="IOException">The file couldn't be moved (open in a player, say): it stays where it was.</exception>
+    public async Task MoveToLibraryAsync(TrackRecord track, AppSettings settings)
+    {
+        if (!track.CanMoveToLibrary) throw new InvalidOperationException("It isn't waiting in the recording folder.");
+        lock (_editing)
+        {
+            if (!_editing.Add(track.VideoId)) throw new InvalidOperationException("It's being saved right now.");
+        }
+        try
+        {
+            var path = SavedFile(track); // once no edit can rename it anymore
+            // Off the window's thread: a move to another drive copies the file. Not cancelled: once started, it finishes.
+            var target = await Task.Run(() =>
+            {
+                Directory.CreateDirectory(settings.OutputFolder);
+                lock (OutputLock)
+                {
+                    var moved = FileNamer.UniquePath(settings.OutputFolder, Path.GetFileNameWithoutExtension(path), Path.GetExtension(path), ownPath: path);
+                    try
+                    {
+                        // Both settings may name the same folder: the song is then in the library already.
+                        if (!string.Equals(moved, path, StringComparison.OrdinalIgnoreCase)) File.Move(path, moved);
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        throw new IOException(ex.Message, ex);
+                    }
+                    return moved;
+                }
+            }, CancellationToken.None);
+            track.FilePath = target;
+            track.InRecordingFolder = false;
+            AppLog.Info($"Moved {Path.GetFileName(target)} to the library");
         }
         finally
         {
@@ -337,12 +388,13 @@ public sealed class TrackProcessor(
             : notLevelled is not null ? $", at its own volume: {notLevelled.TrimEnd('.')}"
             : "";
 
-        Directory.CreateDirectory(settings.OutputFolder);
+        // New songs wait in the recording folder until the user moves them to the library (MoveToLibraryAsync).
+        Directory.CreateDirectory(settings.RecordingFolder);
         var baseName = FileNamer.BuildBaseName(settings.FileNameTemplate, tags, plan.Id);
         string finalPath;
         lock (OutputLock) // two workers may produce the same name at once
         {
-            finalPath = FileNamer.UniquePath(settings.OutputFolder, baseName, extension);
+            finalPath = FileNamer.UniquePath(settings.RecordingFolder, baseName, extension);
             File.Move(encoded, finalPath);
         }
 
@@ -353,6 +405,7 @@ public sealed class TrackProcessor(
         track.NeedsReview = plan.NeedsReview;
         track.Note = plan.Note;
         track.FilePath = finalPath;
+        track.InRecordingFolder = true;
         track.Quality = output.Quality;
         track.Status = TrackStatus.Done;
         AppLog.Info($"Saved {Path.GetFileName(finalPath)} ({plan.Source}{levelled})");

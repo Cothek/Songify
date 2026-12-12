@@ -35,6 +35,7 @@ public class EndToEndTests(ITestOutputHelper output)
         JsonFile.Save(paths.SettingsFile, new AppSettings
         {
             OutputFolder = Path.Combine(temp.FullName, "out"),
+            RecordingFolder = Path.Combine(temp.FullName, "recordings"),
             Format = format,
             BitrateKbps = 192,
             Playlists = [MusicVideoUrl],

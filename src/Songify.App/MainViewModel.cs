@@ -13,7 +13,7 @@ using Songify.Core.YouTube;
 
 namespace Songify.App;
 
-public enum TrackFilter { All, Review, Failed, Pending }
+public enum TrackFilter { All, NotInLibrary, Review, Failed, Pending }
 
 /// <summary>A combo box choice. ToString is what screen readers announce for the item.</summary>
 public sealed record Choice<T>(T Value, string Label)
@@ -57,6 +57,8 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private PlaylistItem? _selectedPlaylist;
     [ObservableProperty] private string _outputFolder = "";
     [ObservableProperty] private string? _outputFolderError;
+    [ObservableProperty] private string _recordingFolder = "";
+    [ObservableProperty] private string? _recordingFolderError;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowBitrate), nameof(FormatHint), nameof(SavingSummary))]
     private AudioFormat _selectedFormat;
@@ -77,11 +79,13 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private TrackFilter _filter = TrackFilter.All;
     [ObservableProperty] private int _totalCount;
     [ObservableProperty] private int _savedCount;
+    [ObservableProperty] private int _notInLibraryCount;
     [ObservableProperty] private int _reviewCount;
     [ObservableProperty] private int _failedCount;
     [ObservableProperty] private int _pendingCount;
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(RetrySelectedCommand), nameof(MarkCheckedCommand), nameof(RedoCommand), nameof(RedoFromYouTubeMusicCommand), nameof(RemoveSongsCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RetrySelectedCommand), nameof(MarkCheckedCommand), nameof(RedoCommand), nameof(RedoFromYouTubeMusicCommand),
+        nameof(RemoveSongsCommand), nameof(MoveToLibraryCommand))]
     private IReadOnlyList<TrackRecord> _selectedTracks = [];
 
     public bool ShowBitrate => SelectedFormat.UsesBitrate();
@@ -196,6 +200,7 @@ public sealed partial class MainViewModel : ObservableObject
         _loading = true;
         var s = service.Settings;
         OutputFolder = s.OutputFolder;
+        RecordingFolder = s.RecordingFolder;
         SelectedFormat = s.Format;
         Bitrate = s.BitrateKbps;
         FileNameTemplate = s.FileNameTemplate;
@@ -251,7 +256,7 @@ public sealed partial class MainViewModel : ObservableObject
         Tracks.Insert(0, track); // newest first
         track.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(TrackRecord.Status) or nameof(TrackRecord.NeedsReview))
+            if (e.PropertyName is nameof(TrackRecord.Status) or nameof(TrackRecord.NeedsReview) or nameof(TrackRecord.InRecordingFolder))
                 _dispatcher.BeginInvoke(ScheduleRefresh);
             else if (e.PropertyName is nameof(TrackRecord.PlaylistUrl)) // moved to another playlist when its own was removed
                 _dispatcher.BeginInvoke(() => { _listChanged = true; ScheduleRefresh(); });
@@ -276,6 +281,7 @@ public sealed partial class MainViewModel : ObservableObject
         RedoCommand.NotifyCanExecuteChanged();
         RedoFromYouTubeMusicCommand.NotifyCanExecuteChanged();
         RemoveSongsCommand.NotifyCanExecuteChanged();
+        MoveToLibraryCommand.NotifyCanExecuteChanged();
         EditSongCommand.NotifyCanExecuteChanged();
     }
 
@@ -294,6 +300,7 @@ public sealed partial class MainViewModel : ObservableObject
         var shown = listed.Where(InSelectedPlaylist).ToList();
         TotalCount = shown.Count;
         SavedCount = listed.Count(t => t.Status == TrackStatus.Done);
+        NotInLibraryCount = shown.Count(t => Matches(t, TrackFilter.NotInLibrary));
         ReviewCount = shown.Count(t => Matches(t, TrackFilter.Review));
         FailedCount = shown.Count(t => Matches(t, TrackFilter.Failed));
         PendingCount = shown.Count(t => Matches(t, TrackFilter.Pending));
@@ -311,10 +318,12 @@ public sealed partial class MainViewModel : ObservableObject
         var pending = tracks.Count(t => Matches(t, TrackFilter.Pending));
         var failed = tracks.Count(t => Matches(t, TrackFilter.Failed));
         var review = tracks.Count(t => Matches(t, TrackFilter.Review));
+        var notInLibrary = tracks.Count(t => Matches(t, TrackFilter.NotInLibrary));
         var state = tracks.Any(t => t.Status == TrackStatus.Recording) ? "recording"
             : pending > 0 ? $"{pending} in progress"
             : failed > 0 ? $"{failed} failed"
             : review > 0 ? $"{review} to check"
+            : notInLibrary > 0 ? $"{notInLibrary} not in library"
             : "all saved";
         return $"{(tracks.Count == 1 ? "1 song" : $"{tracks.Count} songs")} · {state}";
     }
@@ -335,6 +344,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private static bool Matches(TrackRecord t, TrackFilter filter) => filter switch
     {
+        TrackFilter.NotInLibrary => t.CanMoveToLibrary,
         TrackFilter.Review => t.Status == TrackStatus.Done && t.NeedsReview,
         TrackFilter.Failed => t.Status == TrackStatus.Failed,
         TrackFilter.Pending => t.IsPending,
@@ -344,15 +354,22 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnFilterChanged(TrackFilter value) => TracksView.Refresh();
 
     // Settings: every edit is applied immediately.
-    partial void OnOutputFolderChanged(string value)
+    partial void OnOutputFolderChanged(string value) =>
+        ApplyFolder(value, () => OutputFolder = _service.Settings.OutputFolder, error => OutputFolderError = error, @"Music\Songify");
+
+    partial void OnRecordingFolderChanged(string value) =>
+        ApplyFolder(value, () => RecordingFolder = _service.Settings.RecordingFolder, error => RecordingFolderError = error, @"Music\Songify recordings");
+
+    /// <summary>Saves a folder typed in the settings, or puts the previous one back (<paramref name="restore"/>) and says why.</summary>
+    private void ApplyFolder(string value, Action restore, Action<string?> setError, string example)
     {
         if (!_loading && (string.IsNullOrWhiteSpace(value) || !Path.IsPathFullyQualified(value)))
         {
-            OutputFolder = _service.Settings.OutputFolder; // re-enters with a valid value (and clears the error)
-            OutputFolderError = "Use a full folder path, like C:\\Users\\you\\Music\\Songify. Kept the previous folder.";
+            restore(); // re-enters with a valid value (and clears the error)
+            setError($"Use a full folder path, like C:\\Users\\you\\{example}. Kept the previous folder.");
             return;
         }
-        if (Path.IsPathFullyQualified(value)) OutputFolderError = null;
+        if (Path.IsPathFullyQualified(value)) setError(null);
         PushSettings();
     }
 
@@ -401,6 +418,7 @@ public sealed partial class MainViewModel : ObservableObject
         _service.UpdateSettings(s =>
         {
             s.OutputFolder = OutputFolder;
+            s.RecordingFolder = RecordingFolder;
             s.Format = SelectedFormat;
             s.BitrateKbps = Bitrate;
             s.FileNameTemplate = FileNameTemplate;
@@ -488,19 +506,37 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void BrowseFolder()
     {
-        var dialog = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = "Choose where Songify saves songs",
-            InitialDirectory = Directory.Exists(OutputFolder) ? OutputFolder : null,
-        };
-        if (dialog.ShowDialog() == true) OutputFolder = dialog.FolderName;
+        if (PickFolder("Choose your music folder: songs go here when you move them to the library", OutputFolder) is { } folder)
+            OutputFolder = folder;
     }
 
     [RelayCommand]
-    private void OpenOutputFolder()
+    private void BrowseRecordingFolder()
     {
-        Directory.CreateDirectory(OutputFolder);
-        Shell.Open(OutputFolder);
+        if (PickFolder("Choose where new songs are saved until you move them to the library", RecordingFolder) is { } folder)
+            RecordingFolder = folder;
+    }
+
+    private static string? PickFolder(string title, string current)
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = title,
+            InitialDirectory = Directory.Exists(current) ? current : null,
+        };
+        return dialog.ShowDialog() == true ? dialog.FolderName : null;
+    }
+
+    [RelayCommand]
+    private void OpenOutputFolder() => OpenFolder(OutputFolder);
+
+    [RelayCommand]
+    private void OpenRecordingFolder() => OpenFolder(RecordingFolder);
+
+    private static void OpenFolder(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        Shell.Open(folder);
     }
 
     /// <summary>Opens the folder of Songify's log (songify.log, selected), for troubleshooting.</summary>
@@ -594,7 +630,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (tracks.Count == 0) return;
         var one = tracks.Count == 1;
         var busy = SelectedTracks.Count - tracks.Count;
-        var text = (tracks.Any(t => t.FilePath is not null) ? (one ? "Its saved file stays" : "Saved files stay") + " in the save folder. " : "")
+        var text = (tracks.Any(t => t.FilePath is not null) ? (one ? "Its saved file stays" : "Saved files stay") + " where " + (one ? "it is" : "they are") + ". " : "")
                    + $"Songify won't save {(one ? "it" : "them")} again, even while {(one ? "it's" : "they're")} on the playlist."
                    + " This can't be undone."
                    + (busy > 0 ? $" {(busy == 1 ? "1 selected song is" : $"{busy} selected songs are")} being saved right now and stay{(busy == 1 ? "s" : "")} on the list." : "");
@@ -641,6 +677,37 @@ public sealed partial class MainViewModel : ObservableObject
     private void EditSong(TrackRecord? track)
     {
         if (CanEditSong(track)) EditRequested?.Invoke(new EditSongViewModel(_service, track!));
+    }
+
+    private bool CanMoveSelectedToLibrary() => SelectedTracks.Any(t => t.CanMoveToLibrary);
+
+    /// <summary>Moves the selected songs that wait in the recording folder to the music folder.</summary>
+    [RelayCommand(CanExecute = nameof(CanMoveSelectedToLibrary))]
+    private async Task MoveToLibrary()
+    {
+        var notMoved = new List<string>();
+        var reasons = new HashSet<string>();
+        var locked = false; // a file another app has open: closing it there helps
+        foreach (var track in SelectedTracks.Where(t => t.CanMoveToLibrary).ToList())
+        {
+            try
+            {
+                await _service.MoveToLibraryAsync(track);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                notMoved.Add(track.DisplayTitle);
+                reasons.Add(ex.Message);
+                locked |= ex is IOException;
+            }
+        }
+        if (notMoved.Count == 0) return;
+        var single = notMoved.Count == 1;
+        var (it, them) = single ? ("it", "it") : ("they", "them");
+        ShowProblem?.Invoke($"{Songs(notMoved)} {(single ? "wasn't" : "weren't")} moved to the library",
+            $"{NameList(notMoved)}\n\n{string.Join("\n", reasons.Take(3))}\n\n"
+            + $"{(single ? "It stays" : "They stay")} where {it} {(single ? "is" : "are")}."
+            + (locked ? $" Close {them} in any app that has {them} open, and try again." : ""));
     }
 
     private bool CanMarkChecked() => SelectedTracks.Any(t => Matches(t, TrackFilter.Review));
