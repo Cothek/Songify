@@ -371,7 +371,7 @@
                     </DataGrid.RowStyle>
                     <DataGrid.Columns>
                         <DataGridTemplateColumn Header="Status" Width="130" CellTemplate="{StaticResource StatusCell}"
-                                                SortMemberPath="Status" />
+                                                SortMemberPath="StatusOrder" />
                         <DataGridTemplateColumn Header="Song" Width="2*" SortMemberPath="DisplayTitle">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>

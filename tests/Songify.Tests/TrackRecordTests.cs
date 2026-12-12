@@ -21,6 +21,26 @@ public class TrackRecordTests
     }
 
     [Fact]
+    public void Status_order_groups_saved_songs_to_check_apart_from_saved_ones()
+    {
+        TrackRecord Track(TrackStatus status, bool review) => new() { VideoId = "x", OriginalTitle = "x", Status = status, NeedsReview = review };
+        var saved = Track(TrackStatus.Done, false);
+        var check = Track(TrackStatus.Done, true);
+        var failed = Track(TrackStatus.Failed, true);
+        var recording = Track(TrackStatus.Recording, true);
+
+        Assert.True(recording.StatusOrder < saved.StatusOrder);
+        Assert.True(saved.StatusOrder < check.StatusOrder);
+        Assert.True(check.StatusOrder < failed.StatusOrder);
+
+        var changed = new List<string?>();
+        saved.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        saved.NeedsReview = true; // "Mark as checked" in reverse: the song moves to the other group
+        Assert.Contains(nameof(TrackRecord.StatusOrder), changed);
+        Assert.Equal(check.StatusOrder, saved.StatusOrder);
+    }
+
+    [Fact]
     public void Retry_only_resets_failed_tracks()
     {
         var done = NewTrack();
