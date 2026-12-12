@@ -11,6 +11,7 @@ public sealed class StatusLabelConverter : IMultiValueConverter
     {
         if (values.Length < 2 || values[0] is not TrackStatus status) return "";
         var review = values[1] is true;
+        var inLibrary = values.Length > 2 && values[2] is false; // not in the recording folder
         return status switch
         {
             TrackStatus.Queued => "Waiting",
@@ -19,7 +20,7 @@ public sealed class StatusLabelConverter : IMultiValueConverter
             TrackStatus.Encoding => "Converting",
             TrackStatus.WaitingToRecord => "Waiting to record",
             TrackStatus.Recording => "Recording",
-            TrackStatus.Done => review ? "Saved – check" : "Saved",
+            TrackStatus.Done => (inLibrary ? "In library" : "Saved") + (review ? " – check" : ""),
             TrackStatus.Failed => "Failed",
             _ => status.ToString(),
         };

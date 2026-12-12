@@ -44,7 +44,7 @@ public sealed class TrackRecord : INotifyPropertyChanged
     private TrackSource _source;
     private string? _playlistUrl, _artist, _title, _album, _matchedVideoId, _note, _filePath, _quality;
     private double? _matchScore;
-    private bool _needsReview, _skipSpotify, _removed;
+    private bool _needsReview, _skipSpotify, _removed, _inRecordingFolder;
 
     /// <summary>The playlist the song shows under: the first that found it, or another one with it once that one is removed.</summary>
     public string? PlaylistUrl { get => _playlistUrl; set => Set(ref _playlistUrl, value); }
@@ -78,6 +78,17 @@ public sealed class TrackRecord : INotifyPropertyChanged
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Removed { get => _removed; set => Set(ref _removed, value); }
 
+    /// <summary>
+    /// The saved file is in the recording folder, waiting for the user to move it to the library. False for songs in the
+    /// library, also those saved before the recording folder existed.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InRecordingFolder { get => _inRecordingFolder; set => Set(ref _inRecordingFolder, value); }
+
+    /// <summary>Saved, and waiting in the recording folder to be moved to the library.</summary>
+    [JsonIgnore]
+    public bool CanMoveToLibrary => Status == TrackStatus.Done && InRecordingFolder;
+
     [JsonIgnore]
     public bool IsInProgress => Status == TrackStatus.WaitingToRecord || IsActive;
 
@@ -94,11 +105,12 @@ public sealed class TrackRecord : INotifyPropertyChanged
     public string DisplayTitle => Title ?? OriginalTitle;
 
     /// <summary>
-    /// Orders the Status column as it reads: by <see cref="Status"/>, with "Saved – check" (Done and
-    /// <see cref="NeedsReview"/>) a group of its own right after "Saved".
+    /// Orders the Status column as it reads: by <see cref="Status"/>, and saved songs as "Saved", "Saved – check",
+    /// "In library", "In library – check".
     /// </summary>
     [JsonIgnore]
-    public int StatusOrder => (int)Status * 2 + (Status == TrackStatus.Done && NeedsReview ? 1 : 0);
+    public int StatusOrder => (int)Status * 4
+        + (Status == TrackStatus.Done ? (InRecordingFolder ? 0 : 2) + (NeedsReview ? 1 : 0) : 0);
 
     private readonly object _claimLock = new();
 
@@ -158,7 +170,7 @@ public sealed class TrackRecord : INotifyPropertyChanged
         Source = TrackSource.None;
         Artist = Title = Album = MatchedVideoId = Note = FilePath = Quality = null;
         MatchScore = null;
-        NeedsReview = false;
+        NeedsReview = InRecordingFolder = false;
         Status = TrackStatus.Queued;
     }
 
@@ -178,7 +190,7 @@ public sealed class TrackRecord : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         if (name == nameof(Status))
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsInProgress)));
-        if (name is nameof(Status) or nameof(NeedsReview))
+        if (name is nameof(Status) or nameof(NeedsReview) or nameof(InRecordingFolder))
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StatusOrder)));
         if (name == nameof(Title))
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayTitle)));

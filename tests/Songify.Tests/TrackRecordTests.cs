@@ -41,6 +41,30 @@ public class TrackRecordTests
     }
 
     [Fact]
+    public void Status_order_puts_songs_waiting_to_move_before_those_in_the_library()
+    {
+        TrackRecord Track(bool inRecordingFolder, bool review) =>
+            new() { VideoId = "x", OriginalTitle = "x", Status = TrackStatus.Done, InRecordingFolder = inRecordingFolder, NeedsReview = review };
+        int[] order = [Track(true, false).StatusOrder, Track(true, true).StatusOrder, Track(false, false).StatusOrder, Track(false, true).StatusOrder];
+        Assert.Equal(order.Order(), order);
+        Assert.Equal(4, order.Distinct().Count());
+        Assert.True(order[^1] < new TrackRecord { VideoId = "x", OriginalTitle = "x", Status = TrackStatus.Failed }.StatusOrder);
+    }
+
+    [Fact]
+    public void Only_a_saved_song_in_the_recording_folder_can_move_and_a_redo_resets_it()
+    {
+        var track = NewTrack();
+        track.InRecordingFolder = true;
+        Assert.False(track.CanMoveToLibrary); // not saved yet
+        track.Status = TrackStatus.Done;
+        Assert.True(track.CanMoveToLibrary);
+
+        Assert.True(track.TryResetForRedo(skipSpotify: false));
+        Assert.False(track.InRecordingFolder);
+    }
+
+    [Fact]
     public void Retry_only_resets_failed_tracks()
     {
         var done = NewTrack();

@@ -215,11 +215,16 @@ public sealed class SongifyService : IAsyncDisposable
     public bool Redo(TrackRecord track, bool skipSpotify, Action<string> recycle)
     {
         if (track.Status is not (TrackStatus.Done or TrackStatus.Failed)) return false;
+        // Its file is being rewritten by an edit or moved to the library: recycling it now would break that.
+        if (_processor.IsBeingSaved(track)) return false;
         if (track.FilePath is { } path && File.Exists(path)) recycle(path);
         if (!track.TryResetForRedo(skipSpotify)) return false;
         Enqueue(track);
         return true;
     }
+
+    /// <summary>Moves a saved song from the recording folder to the music folder (see <see cref="TrackProcessor.MoveToLibraryAsync"/>).</summary>
+    public Task MoveToLibraryAsync(TrackRecord track) => _processor.MoveToLibraryAsync(track, _settings);
 
     /// <summary>Reads a saved song's tags from its file.</summary>
     public Task<FileTags> ReadTagsAsync(TrackRecord track)

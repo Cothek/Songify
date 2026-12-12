@@ -156,7 +156,11 @@ public sealed class SongEditIntegrationTests : IDisposable
         var work = Directory.CreateDirectory(Path.Combine(_dir.FullName, "work")).FullName;
         _processor = new TrackProcessor(new YtDlpClient(_tools), new YouTubeMusicClient(_http), new SpotifyTrackResolver(_http),
             null, _encoder, new VolumeLeveller(_encoder, _tools, work), _http, work);
-        _settings = new AppSettings { OutputFolder = Directory.CreateDirectory(Path.Combine(_dir.FullName, "out")).FullName };
+        _settings = new AppSettings
+        {
+            OutputFolder = Directory.CreateDirectory(Path.Combine(_dir.FullName, "out")).FullName,
+            RecordingFolder = Path.Combine(_dir.FullName, "recordings"),
+        };
     }
 
     public void Dispose()
@@ -325,5 +329,86 @@ public sealed class SongEditIntegrationTests : IDisposable
         Assert.Contains("already being saved", ex.Message);
         Assert.Equal(2013, (await _encoder.ReadTagsAsync(track.FilePath!, default)).Tags.Year);
         await _processor.EditAsync(track, After with { Year = 1999 }, _settings, default); // free again afterwards
+    }
+
+    // Moving needs no ffmpeg: these always run.
+    private TrackRecord NewSongInRecordingFolder(string name)
+    {
+        var path = Path.Combine(Directory.CreateDirectory(_settings.RecordingFolder).FullName, name);
+        File.WriteAllText(path, "audio");
+        return new TrackRecord
+        {
+            VideoId = name, OriginalTitle = name, Status = TrackStatus.Done, FilePath = path, InRecordingFolder = true, NeedsReview = true,
+        };
+    }
+
+    [Fact]
+    public async Task Move_to_library_moves_the_file_to_the_music_folder_and_keeps_the_check_flag()
+    {
+        var track = NewSongInRecordingFolder("Daft Punk - Get Lucky.mp3");
+        var oldPath = track.FilePath!;
+
+        await _processor.MoveToLibraryAsync(track, _settings);
+
+        Assert.Equal(Path.Combine(_settings.OutputFolder, "Daft Punk - Get Lucky.mp3"), track.FilePath);
+        Assert.True(File.Exists(track.FilePath));
+        Assert.False(File.Exists(oldPath));
+        Assert.False(track.InRecordingFolder);
+        Assert.False(track.CanMoveToLibrary);
+        Assert.True(track.NeedsReview); // moving isn't checking
+    }
+
+    [Fact]
+    public async Task Move_to_library_numbers_a_name_the_library_already_has()
+    {
+        File.WriteAllText(Path.Combine(_settings.OutputFolder, "Daft Punk - Get Lucky.mp3"), "older");
+        var track = NewSongInRecordingFolder("Daft Punk - Get Lucky.mp3");
+
+        await _processor.MoveToLibraryAsync(track, _settings);
+
+        Assert.Equal(Path.Combine(_settings.OutputFolder, "Daft Punk - Get Lucky (2).mp3"), track.FilePath);
+        Assert.Equal("older", File.ReadAllText(Path.Combine(_settings.OutputFolder, "Daft Punk - Get Lucky.mp3")));
+    }
+
+    [Fact]
+    public async Task Move_to_library_refuses_a_song_already_there_or_whose_file_is_gone()
+    {
+        var inLibrary = NewSongInRecordingFolder("a.mp3");
+        inLibrary.InRecordingFolder = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _processor.MoveToLibraryAsync(inLibrary, _settings));
+
+        var gone = NewSongInRecordingFolder("b.mp3");
+        File.Delete(gone.FilePath!);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _processor.MoveToLibraryAsync(gone, _settings));
+        Assert.True(gone.InRecordingFolder);
+    }
+
+    [Fact]
+    public async Task With_one_folder_for_both_a_move_only_marks_the_song_in_the_library()
+    {
+        var track = NewSongInRecordingFolder("d.mp3");
+        var path = track.FilePath!;
+        var settings = _settings.Clone();
+        settings.OutputFolder = settings.RecordingFolder;
+
+        await _processor.MoveToLibraryAsync(track, settings);
+
+        Assert.Equal(path, track.FilePath);
+        Assert.True(File.Exists(path));
+        Assert.False(track.InRecordingFolder);
+    }
+
+    [Fact]
+    public async Task A_file_open_elsewhere_stays_in_the_recording_folder()
+    {
+        var track = NewSongInRecordingFolder("c.mp3");
+        var path = track.FilePath!;
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            await Assert.ThrowsAsync<IOException>(() => _processor.MoveToLibraryAsync(track, _settings));
+
+        Assert.Equal(path, track.FilePath);
+        Assert.True(track.InRecordingFolder);
+        await _processor.MoveToLibraryAsync(track, _settings); // free to move once closed
+        Assert.False(track.InRecordingFolder);
     }
 }

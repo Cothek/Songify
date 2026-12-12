@@ -103,14 +103,36 @@
                 <!-- Saving -->
                 <TextBlock Text="Saving" Style="{StaticResource SectionHeading}" Margin="0,20,0,8" />
 
-                <ui:CardControl Icon="{ui:SymbolIcon Folder24}">
+                <ui:CardControl Icon="{ui:SymbolIcon FolderArrowRight24}">
                     <ui:CardControl.Header>
-                        <TextBlock Text="Save to" Style="{StaticResource CardTitle}" />
+                        <StackPanel>
+                            <TextBlock Text="Recording folder" Style="{StaticResource CardTitle}" />
+                            <TextBlock x:Name="RecordingFolderDescription" Text="New songs are saved here until you move them to the library."
+                                       Style="{StaticResource CardDescription}" />
+                        </StackPanel>
                     </ui:CardControl.Header>
                     <StackPanel Orientation="Horizontal">
-                        <ui:TextBox x:Name="OutputFolderBox" Text="{Binding OutputFolder}" Width="260" AutomationProperties.Name="Save to folder" />
+                        <ui:TextBox x:Name="RecordingFolderBox" Text="{Binding RecordingFolder}" Width="260" AutomationProperties.Name="Recording folder"
+                                    AutomationProperties.HelpText="{Binding Text, ElementName=RecordingFolderDescription}" />
                         <ui:Button Content="Browse…" Margin="8,0,0,0" VerticalAlignment="Stretch"
-                                   Command="{Binding BrowseFolderCommand}" />
+                                   Command="{Binding BrowseRecordingFolderCommand}" AutomationProperties.Name="Browse for the recording folder" />
+                    </StackPanel>
+                </ui:CardControl>
+                <TextBlock Text="{Binding RecordingFolderError}" Style="{StaticResource FieldError}" Margin="0,0,0,8" />
+
+                <ui:CardControl Icon="{ui:SymbolIcon Library24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="Music folder" Style="{StaticResource CardTitle}" />
+                            <TextBlock x:Name="OutputFolderDescription" Text="Your library: songs go here when you choose Move to library."
+                                       Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <ui:TextBox x:Name="OutputFolderBox" Text="{Binding OutputFolder}" Width="260" AutomationProperties.Name="Music folder"
+                                    AutomationProperties.HelpText="{Binding Text, ElementName=OutputFolderDescription}" />
+                        <ui:Button Content="Browse…" Margin="8,0,0,0" VerticalAlignment="Stretch"
+                                   Command="{Binding BrowseFolderCommand}" AutomationProperties.Name="Browse for the music folder" />
                     </StackPanel>
                 </ui:CardControl>
                 <TextBlock Text="{Binding OutputFolderError}" Style="{StaticResource FieldError}" Margin="0,0,0,8" />

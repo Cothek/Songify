@@ -22,7 +22,7 @@ public partial class SettingsWindow : FluentWindow
         InitializeComponent();
         DataContext = viewModel;
         viewModel.ConfirmSpotifyRecording = () => MessageWindow.Ask(this, new Question("Record from Spotify?", SpotifyQuestion, "Turn on"));
-        viewModel.OutputFolderError = null; // a message from before this window opened isn't news
+        viewModel.OutputFolderError = viewModel.RecordingFolderError = null; // a message from before this window opened isn't news
         if (!viewModel.Update.CheckNowCommand.IsRunning) viewModel.Update.CheckNowResult = null; // else it says "Checking…"
         viewModel.PropertyChanged += OnViewModelChanged;
         viewModel.Update.PropertyChanged += OnUpdateChanged;
@@ -41,8 +41,8 @@ public partial class SettingsWindow : FluentWindow
         if (e.PropertyName == nameof(UpdateViewModel.CheckNowResult)) CheckNowResult.Announce();
     }
 
-    /// <summary>A folder rejected as the window was being closed, so its message hasn't been seen.</summary>
-    private bool _unseenFolderError;
+    /// <summary>The box of a folder rejected as the window was being closed, so its message hasn't been seen.</summary>
+    private System.Windows.Controls.TextBox? _unseenFolderError;
     private bool _closing;
 
     // Rejected while closing: by the save below, or as Close took focus from the folder box (which saves it) before
@@ -50,9 +50,16 @@ public partial class SettingsWindow : FluentWindow
     // window was seen there.
     private void OnViewModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.OutputFolderError))
-            _unseenFolderError = ((MainViewModel)DataContext).OutputFolderError is not null
-                                 && (_closing || CloseButton.IsMouseOver || CloseButton.IsKeyboardFocused);
+        var viewModel = (MainViewModel)DataContext;
+        var (error, box) = e.PropertyName switch
+        {
+            nameof(MainViewModel.OutputFolderError) => (viewModel.OutputFolderError, OutputFolderBox),
+            nameof(MainViewModel.RecordingFolderError) => (viewModel.RecordingFolderError, RecordingFolderBox),
+            _ => (null, null),
+        };
+        if (box is null) return;
+        if (error is not null && (_closing || CloseButton.IsMouseOver || CloseButton.IsKeyboardFocused)) _unseenFolderError = box;
+        else if (_unseenFolderError == box) _unseenFolderError = null;
     }
 
     // A folder or file name still being typed is saved on leaving the box, which closing with Esc skips. If the folder
@@ -68,10 +75,10 @@ public partial class SettingsWindow : FluentWindow
         {
             _closing = false;
         }
-        if (!_unseenFolderError) return;
-        _unseenFolderError = false;
+        if (_unseenFolderError is not { } box) return;
+        _unseenFolderError = null;
         e.Cancel = true;
-        OutputFolderBox.Focus();
-        OutputFolderBox.SelectAll();
+        box.Focus();
+        box.SelectAll();
     }
 }

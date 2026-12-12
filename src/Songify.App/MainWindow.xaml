@@ -29,6 +29,7 @@
                         <MultiBinding Converter="{StaticResource StatusLabel}">
                             <Binding Path="Status" />
                             <Binding Path="NeedsReview" />
+                            <Binding Path="InRecordingFolder" />
                         </MultiBinding>
                     </TextBlock.Text>
                 </TextBlock>
@@ -70,6 +71,7 @@
             <MenuItem Header="Edit song…" InputGestureText="F2"
                       Command="{Binding EditSongCommand}"
                       CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+            <MenuItem Header="Move to library" Command="{Binding MoveToLibraryCommand}" />
             <MenuItem Header="Mark as checked" Command="{Binding MarkCheckedCommand}" />
             <MenuItem Header="Try again" Command="{Binding RetrySelectedCommand}" />
             <MenuItem Header="Redo…" Command="{Binding RedoCommand}" />
@@ -223,11 +225,17 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <ui:SymbolIcon Symbol="Folder20" VerticalAlignment="Top" Margin="0,1,10,0"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    <!-- The music folder (library); the last line is where new songs wait until they're moved there -->
                     <TextBlock Grid.Column="1" Text="{Binding OutputFolder}" TextTrimming="CharacterEllipsis"
-                               ToolTip="{Binding OutputFolder}" VerticalAlignment="Top" />
+                               ToolTip="{Binding OutputFolder, StringFormat=Music folder: {0}}" VerticalAlignment="Top"
+                               AutomationProperties.Name="{Binding OutputFolder, StringFormat=Music folder: {0}}" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding RecordingFolder, StringFormat=New songs wait in {0}}"
+                               Style="{StaticResource Hint}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding RecordingFolder, StringFormat=New songs wait in {0} until you move them to the library}" />
                     <!-- Pulled into the card's padding so the gear sits in the corner. Only the folder line shares its width. -->
                     <ui:Button Grid.Column="2" Appearance="Transparent" Icon="{ui:SymbolIcon Settings20}" Padding="6"
                                VerticalAlignment="Top" Margin="8,-4,-6,-6"
@@ -306,6 +314,10 @@
                                          IsChecked="{Binding Filter, Converter={x:Static local:EnumMatch.Instance}, ConverterParameter={x:Static local:TrackFilter.All}}"
                                          Content="{Binding TotalCount}" ContentStringFormat="All {0}" />
                             <RadioButton Style="{StaticResource FilterTab}" GroupName="Filter"
+                                         IsChecked="{Binding Filter, Converter={x:Static local:EnumMatch.Instance}, ConverterParameter={x:Static local:TrackFilter.NotInLibrary}}"
+                                         Content="{Binding NotInLibraryCount}" ContentStringFormat="Not in library {0}"
+                                         ToolTip="Saved songs waiting in the recording folder. Select them and move them to the library." />
+                            <RadioButton Style="{StaticResource FilterTab}" GroupName="Filter"
                                          IsChecked="{Binding Filter, Converter={x:Static local:EnumMatch.Instance}, ConverterParameter={x:Static local:TrackFilter.Review}}"
                                          Content="{Binding ReviewCount}" ContentStringFormat="To check {0}" />
                             <RadioButton Style="{StaticResource FilterTab}" GroupName="Filter"
@@ -337,8 +349,15 @@
                             <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon ArrowClockwise20}"
                                        ToolTip="Try again: process the selected failed songs again" AutomationProperties.Name="Try again"
                                        Command="{Binding RetrySelectedCommand}" />
+                            <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon FolderArrowRight20}"
+                                       ToolTip="Move to library: move the selected saved songs from the recording folder to your music folder"
+                                       AutomationProperties.Name="Move to library"
+                                       Command="{Binding MoveToLibraryCommand}" />
                             <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon FolderOpen20}"
-                                       ToolTip="Open the save folder" AutomationProperties.Name="Open save folder"
+                                       ToolTip="Open the recording folder, where new songs wait" AutomationProperties.Name="Open recording folder"
+                                       Command="{Binding OpenRecordingFolderCommand}" />
+                            <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon Library20}"
+                                       ToolTip="Open the music folder, your library" AutomationProperties.Name="Open music folder"
                                        Command="{Binding OpenOutputFolderCommand}" />
                             <ui:Button Style="{StaticResource ToolbarIconButton}" Icon="{ui:SymbolIcon SpeakerEdit20}"
                                        ToolTip="Level volume: make the songs in a folder play equally loud" AutomationProperties.Name="Level volume"
